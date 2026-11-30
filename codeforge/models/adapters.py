@@ -1,0 +1,306 @@
+"""Model adapters for cloud GPUs (Transformers), APIs (OpenAI-compat, Gemini), Ollama, and tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.request
+from typing import Any, Callable
+
+from codeforge.config import ModelTierConfig
+from codeforge.core.state import StrategyTier
+from codeforge.models.base import ModelAdapter, ModelRequest, ModelResponse
+from codeforge.repository.retriever import estimate_tokens
+
+
+def _compute_token_cost(cfg: ModelTierConfig, in_tok: int, out_tok: int) -> float:
+    return round(
+        (in_tok / 1_000_000.0) * cfg.input_cost_per_1m
+        + (out_tok / 1_000_000.0) * cfg.output_cost_per_1m,
+        8,
+    )
+
+
+def _extract_reasoning(raw: str) -> str:
+    try:
+        text = raw.strip()
+        if text.startswith("```"):
+            lines = text.splitlines()
+            text = "\n".join(lines[1:-1]) if len(lines) >= 2 else text
+        data = json.loads(text)
+        if isinstance(data, dict) and "reasoning" in data:
+            return str(data["reasoning"])
+    except Exception:
+        pass
+    return ""
+
+
+class OpenAICompatibleAdapter(ModelAdapter):
+    """Calls any /v1/chat/completions endpoint (Together, OpenRouter, DeepSeek, llama-server, vLLM)."""
+
+    def __init__(self, tier_cfg: ModelTierConfig, timeout_sec: float = 60.0) -> None:
+        self.cfg = tier_cfg
+        self.timeout_sec = timeout_sec
+
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        base_url = (self.cfg.base_url or os.environ.get("CODEFORGE_API_BASE", "")).rstrip("/")
+        if not base_url:
+            raise RuntimeError(f"No base_url configured for OpenAICompatibleAdapter ({self.cfg.model_id})")
+        api_key = (
+            os.environ.get(self.cfg.api_key_env, "")
+            if self.cfg.api_key_env
+            else os.environ.get("CODEFORGE_API_KEY", "")
+        )
+
+        url = f"{base_url}/v1/chat/completions" if not base_url.endswith("/v1") else f"{base_url}/chat/completions"
+        payload = {
+            "model": self.cfg.model_id,
+            "messages": [
+                {"role": "system", "content": request.system_prompt},
+                {"role": "user", "content": request.user_prompt},
+            ],
+            "max_tokens": request.max_tokens,
+            "temperature": request.temperature,
+        }
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        t0 = time.perf_counter()
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        latency = round(time.perf_counter() - t0, 4)
+
+        content = body["choices"][0]["message"]["content"]
+        usage = body.get("usage") or {}
+        in_tok = int(usage.get("prompt_tokens") or estimate_tokens(request.system_prompt + request.user_prompt))
+        out_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
+        return ModelResponse(
+            raw_text=content,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=_compute_token_cost(self.cfg, in_tok, out_tok),
+            latency_sec=latency,
+            model_id=self.cfg.model_id,
+            reasoning_trace=_extract_reasoning(content),
+        )
+
+
+class GeminiAPIAdapter(ModelAdapter):
+    """Calls Google Gemini API via google-genai (if installed) using GEMINI_API_KEY."""
+
+    def __init__(self, tier_cfg: ModelTierConfig, api_key_env: str = "GEMINI_API_KEY") -> None:
+        self.cfg = tier_cfg
+        self.api_key_env = tier_cfg.api_key_env or api_key_env
+        self._client: Any = None
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from google import genai  # type: ignore
+
+            api_key = os.environ.get(self.api_key_env, "")
+            if not api_key:
+                raise RuntimeError(f"Missing environment variable {self.api_key_env} for GeminiAPIAdapter")
+            self._client = genai.Client(api_key=api_key)
+        return self._client
+
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        client = self._get_client()
+        t0 = time.perf_counter()
+        resp = client.models.generate_content(
+            model=self.cfg.model_id,
+            contents=f"{request.system_prompt}\n\n{request.user_prompt}",
+            config={"temperature": request.temperature, "max_output_tokens": request.max_tokens},
+        )
+        latency = round(time.perf_counter() - t0, 4)
+        content = getattr(resp, "text", "") or ""
+        usage = getattr(resp, "usage_metadata", None)
+        in_tok = int(getattr(usage, "prompt_token_count", 0) or estimate_tokens(request.user_prompt))
+        out_tok = int(getattr(usage, "candidates_token_count", 0) or estimate_tokens(content))
+        return ModelResponse(
+            raw_text=content,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=_compute_token_cost(self.cfg, in_tok, out_tok),
+            latency_sec=latency,
+            model_id=self.cfg.model_id,
+            reasoning_trace=_extract_reasoning(content),
+        )
+
+
+class OllamaAdapter(ModelAdapter):
+    """Calls a local Ollama runtime via /api/chat."""
+
+    def __init__(self, tier_cfg: ModelTierConfig, host: str = "http://127.0.0.1:11434", timeout_sec: float = 120.0) -> None:
+        self.cfg = tier_cfg
+        self.host = (tier_cfg.base_url or host).rstrip("/")
+        self.timeout_sec = timeout_sec
+
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        payload = {
+            "model": self.cfg.model_id,
+            "messages": [
+                {"role": "system", "content": request.system_prompt},
+                {"role": "user", "content": request.user_prompt},
+            ],
+            "stream": False,
+            "options": {"temperature": request.temperature, "num_predict": request.max_tokens},
+        }
+        req = urllib.request.Request(
+            f"{self.host}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        t0 = time.perf_counter()
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        latency = round(time.perf_counter() - t0, 4)
+
+        content = body.get("message", {}).get("content", "")
+        in_tok = int(body.get("prompt_eval_count") or estimate_tokens(request.user_prompt))
+        out_tok = int(body.get("eval_count") or estimate_tokens(content))
+        return ModelResponse(
+            raw_text=content,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=_compute_token_cost(self.cfg, in_tok, out_tok),
+            latency_sec=latency,
+            model_id=self.cfg.model_id,
+            reasoning_trace=_extract_reasoning(content),
+        )
+
+
+class TransformersGPUAdapter(ModelAdapter):
+    """Runs open-weight Hugging Face models on Colab/Kaggle cloud GPUs (with optional 4-bit quantization)."""
+
+    def __init__(self, tier_cfg: ModelTierConfig, load_in_4bit: bool = True) -> None:
+        self.cfg = tier_cfg
+        self.load_in_4bit = load_in_4bit
+        self._tokenizer: Any = None
+        self._model: Any = None
+
+    def _ensure_loaded(self) -> tuple[Any, Any]:
+        if self._model is not None and self._tokenizer is not None:
+            return self._tokenizer, self._model
+
+        import torch  # type: ignore
+        from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
+
+        tokenizer = AutoTokenizer.from_pretrained(self.cfg.model_id)
+        kwargs: dict[str, Any] = {"device_map": "auto"}
+        if torch.cuda.is_available() and self.load_in_4bit:
+            try:
+                from transformers import BitsAndBytesConfig  # type: ignore
+
+                kwargs["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.float16,
+                    bnb_4bit_quant_type="nf4",
+                )
+            except Exception:
+                kwargs["torch_dtype"] = torch.float16
+        elif torch.cuda.is_available():
+            kwargs["torch_dtype"] = torch.float16
+
+        model = AutoModelForCausalLM.from_pretrained(self.cfg.model_id, **kwargs)
+        model.eval()
+        self._tokenizer = tokenizer
+        self._model = model
+        return tokenizer, model
+
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        import torch  # type: ignore
+
+        tokenizer, model = self._ensure_loaded()
+        messages = [
+            {"role": "system", "content": request.system_prompt},
+            {"role": "user", "content": request.user_prompt},
+        ]
+        if hasattr(tokenizer, "apply_chat_template"):
+            prompt_text = tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+        else:
+            prompt_text = f"{request.system_prompt}\n\n{request.user_prompt}"
+
+        inputs = tokenizer(prompt_text, return_tensors="pt").to(model.device)
+        in_tok = int(inputs["input_ids"].shape[1])
+
+        t0 = time.perf_counter()
+        with torch.no_grad():
+            do_sample = request.temperature > 0.05
+            gen_kwargs: dict[str, Any] = {
+                "max_new_tokens": request.max_tokens,
+                "do_sample": do_sample,
+                "pad_token_id": tokenizer.eos_token_id,
+            }
+            if do_sample:
+                gen_kwargs["temperature"] = request.temperature
+            output_ids = model.generate(**inputs, **gen_kwargs)
+        latency = round(time.perf_counter() - t0, 4)
+
+        new_tokens = output_ids[0][in_tok:]
+        out_tok = int(new_tokens.shape[0])
+        content = tokenizer.decode(new_tokens, skip_special_tokens=True)
+        return ModelResponse(
+            raw_text=content,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=_compute_token_cost(self.cfg, in_tok, out_tok),
+            latency_sec=latency,
+            model_id=self.cfg.model_id,
+            reasoning_trace=_extract_reasoning(content),
+        )
+
+
+class ScriptedModelAdapter(ModelAdapter):
+    """Deterministic handler adapter used for reproducible tests and calibrated research simulations."""
+
+    def __init__(
+        self,
+        tier_cfg: ModelTierConfig,
+        responder: Callable[[ModelRequest], str],
+        simulated_latency_sec: float = 0.005,
+    ) -> None:
+        self.cfg = tier_cfg
+        self.responder = responder
+        self.simulated_latency_sec = simulated_latency_sec
+
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        raw_text = self.responder(request)
+        in_tok = estimate_tokens(request.system_prompt + "\n" + request.user_prompt)
+        out_tok = estimate_tokens(raw_text)
+        return ModelResponse(
+            raw_text=raw_text,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=_compute_token_cost(self.cfg, in_tok, out_tok),
+            latency_sec=self.simulated_latency_sec,
+            model_id=self.cfg.model_id,
+            reasoning_trace=_extract_reasoning(raw_text),
+        )
+
+
+class TieredModelRegistry:
+    """Maps StrategyTier values to concrete ModelAdapter instances."""
+
+    def __init__(self, adapters: dict[StrategyTier, ModelAdapter]) -> None:
+        self._adapters = dict(adapters)
+
+    def get(self, tier: StrategyTier) -> ModelAdapter:
+        """Return adapter configured for tier or raise KeyError if unconfigured."""
+        if tier not in self._adapters:
+            raise KeyError(f"No ModelAdapter registered for tier {tier.value}")
+        return self._adapters[tier]
+
+    def has(self, tier: StrategyTier) -> bool:
+        """Check whether tier has a registered model adapter."""
+        return tier in self._adapters

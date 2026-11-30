@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=65.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeforge"
+version = "0.1.0"
+description = "Coding-native adaptive intelligence architecture built around structural repository memory, deterministic pruning, execution feedback, and bounded-rational compute routing."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+remote = ["httpx>=0.27"]
+telemetry = ["psutil>=6.0"]
+
+[project.scripts]
+codeforge = "codeforge.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["codeforge*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
