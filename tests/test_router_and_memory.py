@@ -38,6 +38,24 @@ class TestRouterAndMemory(unittest.TestCase):
             self.assertGreater(reloaded._strategy_counts[EditStrategy.DEPENDENCY_PATCH], 1)
             self.assertEqual(len(reloaded.route(hard_llm).recommended_strategies), 4)
 
+            # Single target file with multiple neighbor context slices should try SMALL_MODEL first under rule policy
+            from codeforge.evaluation.benchmark_suite import CEEMiniBenchmark
+            from codeforge.core.task_parser import TaskParser
+            from codeforge.intelligence.features import TaskFeatureExtractor
+            from codeforge.repository.retriever import RepositoryRetriever
+            from codeforge.repository.store import RepositoryGraphStore
+
+            bench = CEEMiniBenchmark()
+            repo = Path(tmp) / "cee_repo"
+            bench.create_workspace(repo)
+            t_pag = next(t for t in bench.tasks() if t.spec.task_id == "cee_03_pagination")
+            with RepositoryGraphStore(Path(tmp) / "g.db") as st:
+                st.index_workspace(repo)
+                parsed = TaskParser().parse(t_pag.spec)
+                ret = RepositoryRetriever(repo, st).retrieve(parsed, strategy="structural_graph", token_budget=1600)
+                feats = TaskFeatureExtractor().extract(parsed, st, ret)
+                self.assertEqual(rule_router.route(feats).initial_tier, StrategyTier.SMALL_MODEL)
+
     def test_experience_memory_three_layers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             mem = ExperienceMemory(Path(tmp) / "mem.db")

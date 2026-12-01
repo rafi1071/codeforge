@@ -135,6 +135,8 @@ def _load_lora_model(cfg: GRPOTrainConfig) -> tuple[Any, Any]:
         from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
 
         tokenizer = AutoTokenizer.from_pretrained(cfg.base_model)
+        if tokenizer.pad_token is None and tokenizer.eos_token is not None:
+            tokenizer.pad_token = tokenizer.eos_token
         base = AutoModelForCausalLM.from_pretrained(cfg.base_model, device_map="auto")
         lora_cfg = LoraConfig(r=cfg.lora_rank, lora_alpha=cfg.lora_rank, task_type="CAUSAL_LM")
         return get_peft_model(base, lora_cfg), tokenizer

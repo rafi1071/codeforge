@@ -57,7 +57,11 @@ class TaskFeatureExtractor:
         retrieval: RetrievalResult,
     ) -> TaskFeatureVector:
         """Compute measurable features without calling any LLM."""
-        files_involved = max(len(parsed.spec.target_files), len(retrieval.slices))
+        files_involved = (
+            len(parsed.spec.target_files)
+            if parsed.spec.target_files
+            else min(3, max(1, len(retrieval.slices)))
+        )
         max_complexity = 1
         for sl in retrieval.slices:
             for sym in store.get_file_symbols(sl.path):
@@ -65,7 +69,7 @@ class TaskFeatureExtractor:
 
         # Empirical adjustment: deeper dependencies or complex AST functions raise uncertainty
         adj_uncertainty = parsed.estimated_uncertainty
-        if retrieval.dependency_depth >= 2:
+        if retrieval.dependency_depth >= 2 and not parsed.spec.target_files:
             adj_uncertainty = min(0.95, adj_uncertainty + 0.12)
         if max_complexity >= 8:
             adj_uncertainty = min(0.95, adj_uncertainty + 0.10)
