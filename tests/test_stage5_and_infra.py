@@ -7,10 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest.mock import patch
+
+from codeforge.cli import main as cli_main
 from codeforge.config import DEFAULT_TIERS, CodeforgeConfig
 from codeforge.core.orchestrator import Orchestrator
 from codeforge.core.state import StrategyTier, TaskSpec
-from codeforge.evaluation.oss_benchmark import evaluate_oss_tasks, load_oss_tasks_jsonl
+from codeforge.evaluation.oss_benchmark import evaluate_oss_tasks, load_oss_tasks_jsonl, run_oss_ablation
 from codeforge.execution.docker_sandbox import DockerSandbox, select_sandbox_backend
 from codeforge.learning.dataset_builder import export_training_datasets, score_completion_reward
 from codeforge.learning.grpo_trainer import GRPOTrainConfig, build_grpo_reward_fn
@@ -195,6 +198,24 @@ class TestStage5AndInfra(unittest.TestCase):
                 expected_files=[["mathlib.py"], ["mathlib.py"], ["mathlib.py"]],
             )
             self.assertEqual(grpo_scores, [-1.0, -0.3, 2.0])
+
+            # Verify 4-way OSS ablation and exp-oss CLI runner
+            full_reg = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], lambda r: "bad" if r.attempt == 0 else good_json),
+                StrategyTier.MEDIUM_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["medium_model"], lambda _r: good_json),
+                StrategyTier.STRONG_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["strong_model"], lambda _r: good_json),
+            })
+            oss_report = run_oss_ablation(instances, full_reg, output_dir=tmp_path / "oss_abl")
+            self.assertEqual(oss_report["suite"], "oss_jsonl")
+            self.assertTrue((tmp_path / "oss_abl" / "oss_ablation.md").exists())
+            by_lbl = {row["label"]: row for row in oss_report["summaries"]}
+            self.assertEqual(by_lbl["raw_small_single_pass"]["tasks_passed"], 0)
+            self.assertEqual(by_lbl["codeforge_small_engine"]["tasks_passed"], 1)
+
+            with patch("codeforge.cli.build_live_registry", return_value=full_reg):
+                rc = cli_main(["exp-oss", "--tasks", str(jsonl), "--provider", "gemini", "--out", str(tmp_path / "oss_cli")])
+            self.assertEqual(rc, 0)
+            self.assertTrue((tmp_path / "oss_cli" / "oss_ablation.json").exists())
 
 
 if __name__ == "__main__":

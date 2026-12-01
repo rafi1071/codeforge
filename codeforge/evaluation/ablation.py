@@ -20,7 +20,7 @@ from codeforge.evaluation.metrics import BenchmarkSummary, summarize_task_result
 from codeforge.models.adapters import TieredModelRegistry
 
 
-def _ablation_profiles(
+def ablation_profiles(
     repo_dir: Path, state_dir: Path
 ) -> list[tuple[str, CodeforgeConfig]]:
     """Define the exact 4 controlled configurations to test the CODEFORGE thesis."""
@@ -125,7 +125,7 @@ def run_four_way_ablation(
     collected_trajs: list[Path] = []
     with tempfile.TemporaryDirectory(prefix="codeforge_ablation_") as tmp:
         tmp_path = Path(tmp)
-        for label, cfg_template in _ablation_profiles(tmp_path, tmp_path / "state"):
+        for label, cfg_template in ablation_profiles(tmp_path, tmp_path / "state"):
             results_by_profile[label] = []
             for sub_name, bench_obj, sub_tasks in suites:
                 filtered = [t for t in sub_tasks if t.spec.task_id in allowed_ids]
@@ -162,11 +162,33 @@ def run_four_way_ablation(
                 if traj_file.exists():
                     collected_trajs.append(traj_file)
 
-        if output_dir is not None:
-            output_dir.mkdir(parents=True, exist_ok=True)
-            merged_traj = output_dir / "trajectories.jsonl"
-            with merged_traj.open("w", encoding="utf-8") as dst:
-                for src_traj in collected_trajs:
+        return build_ablation_payload(
+            suite=suite,
+            mode=mode,
+            tasks_count=len(all_tasks),
+            results_by_profile=results_by_profile,
+            collected_trajs=collected_trajs,
+            output_dir=output_dir,
+            file_stem="four_way_ablation",
+        )
+
+
+def build_ablation_payload(
+    suite: str,
+    mode: str,
+    tasks_count: int,
+    results_by_profile: dict[str, list],
+    collected_trajs: list[Path],
+    output_dir: Path | None = None,
+    file_stem: str = "four_way_ablation",
+) -> dict[str, object]:
+    """Aggregate 4-way ablation summaries, merge trajectories, and write JSON/Markdown reports."""
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        merged_traj = output_dir / "trajectories.jsonl"
+        with merged_traj.open("w", encoding="utf-8") as dst:
+            for src_traj in collected_trajs:
+                if src_traj.exists():
                     with src_traj.open("r", encoding="utf-8") as src:
                         shutil.copyfileobj(src, dst)
 
@@ -174,22 +196,26 @@ def run_four_way_ablation(
         summarize_task_results(label, res_list) for label, res_list in results_by_profile.items()
     ]
     by_label = {s.label: s for s in summaries}
-    strong_c = by_label["raw_strong_single_pass"].cost_per_successful_task
-    hybrid_c = by_label["codeforge_hybrid_router"].cost_per_successful_task
+    strong_c = by_label["raw_strong_single_pass"].cost_per_successful_task if "raw_strong_single_pass" in by_label else None
+    hybrid_c = by_label["codeforge_hybrid_router"].cost_per_successful_task if "codeforge_hybrid_router" in by_label else None
     cost_reduction_pct = (
         round((1.0 - (hybrid_c / strong_c)) * 100.0, 1)
         if strong_c and hybrid_c is not None
         else None
     )
-    small_uplift_pp = round(
-        (by_label["codeforge_small_engine"].success_rate - by_label["raw_small_single_pass"].success_rate) * 100.0,
-        1,
+    small_uplift_pp = (
+        round(
+            (by_label["codeforge_small_engine"].success_rate - by_label["raw_small_single_pass"].success_rate) * 100.0,
+            1,
+        )
+        if "codeforge_small_engine" in by_label and "raw_small_single_pass" in by_label
+        else None
     )
 
     payload: dict[str, object] = {
         "suite": suite,
         "mode": mode,
-        "tasks_count": len(all_tasks),
+        "tasks_count": tasks_count,
         "small_model_uplift_percentage_points": small_uplift_pp,
         "hybrid_cost_reduction_vs_raw_strong_pct": cost_reduction_pct,
         "summaries": [asdict(s) for s in summaries],
@@ -197,8 +223,8 @@ def run_four_way_ablation(
 
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / "four_way_ablation.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        (output_dir / "four_way_ablation.md").write_text(_format_ablation_md(payload), encoding="utf-8")
+        (output_dir / f"{file_stem}.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        (output_dir / f"{file_stem}.md").write_text(_format_ablation_md(payload), encoding="utf-8")
 
     return payload
 

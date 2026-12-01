@@ -32,6 +32,11 @@ on:
           - cee_mini
           - cee_pro
           - cee_20
+          - oss_jsonl
+      tasks_jsonl:
+        description: "Path to OSS tasks JSONL when suite=oss_jsonl"
+        required: false
+        default: ""
       limit:
         description: "Optional task limit (0 = full suite)"
         required: false
@@ -59,14 +64,25 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CODEFORGE_API_KEY: ${{ secrets.CODEFORGE_API_KEY }}
         run: |
-          python -m codeforge.cli exp-ablation \
-            --suite "${{ inputs.suite }}" \
-            --provider "${{ inputs.provider }}" \
-            --small-model "${{ inputs.small_model }}" \
-            --strong-model "${{ inputs.strong_model }}" \
-            --base-url "${{ inputs.base_url }}" \
-            --limit "${{ inputs.limit }}" \
-            --out research/results_live
+          if [ "${{ inputs.suite }}" = "oss_jsonl" ]; then
+            python -m codeforge.cli exp-oss \
+              --tasks "${{ inputs.tasks_jsonl }}" \
+              --provider "${{ inputs.provider }}" \
+              --small-model "${{ inputs.small_model }}" \
+              --strong-model "${{ inputs.strong_model }}" \
+              --base-url "${{ inputs.base_url }}" \
+              --limit "${{ inputs.limit }}" \
+              --out research/results_live
+          else
+            python -m codeforge.cli exp-ablation \
+              --suite "${{ inputs.suite }}" \
+              --provider "${{ inputs.provider }}" \
+              --small-model "${{ inputs.small_model }}" \
+              --strong-model "${{ inputs.strong_model }}" \
+              --base-url "${{ inputs.base_url }}" \
+              --limit "${{ inputs.limit }}" \
+              --out research/results_live
+          fi
 
       - name: Export Stage-5 SFT and GRPO datasets
         run: |

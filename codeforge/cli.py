@@ -15,6 +15,7 @@ from codeforge.core.task_parser import TaskParser
 from codeforge.evaluation.ablation import run_four_way_ablation
 from codeforge.evaluation.experiments import run_retrieval_experiment, run_routing_experiment, save_experiment_report
 from codeforge.evaluation.live_benchmark import build_live_registry, run_live_routing_benchmark
+from codeforge.evaluation.oss_benchmark import load_oss_tasks_jsonl, run_oss_ablation
 from codeforge.learning.dataset_builder import export_training_datasets
 from codeforge.server import serve_http
 from codeforge.models.adapters import (
@@ -96,6 +97,16 @@ def main(argv: list[str] | None = None) -> int:
     p_rep = sub.add_parser("exp-report", help="Run all baseline experiments and write JSON/Markdown reports")
     p_rep.add_argument("--out", default="research/results", help="Output report directory")
 
+    p_oss = sub.add_parser("exp-oss", help="Run 4-way ablation on external SWE-bench/git JSONL tasks")
+    p_oss.add_argument("--tasks", required=True, help="Path to OSS tasks JSONL file")
+    p_oss.add_argument("--provider", required=True, choices=["transformers", "ollama", "openai_compat", "gemini"])
+    p_oss.add_argument("--small-model", default="Qwen/Qwen2.5-Coder-1.5B-Instruct")
+    p_oss.add_argument("--strong-model", default="Qwen/Qwen2.5-Coder-7B-Instruct")
+    p_oss.add_argument("--base-url", default="")
+    p_oss.add_argument("--limit", type=int, default=0)
+    p_oss.add_argument("--docker", action="store_true", help="Prefer hardened Docker containers when available")
+    p_oss.add_argument("--out", default="research/results_oss")
+
     args = parser.parse_args(argv)
 
     if args.command == "doctor":
@@ -126,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         report_path = save_experiment_report(Path(args.out))
         print(f"Wrote experiment report to {report_path}")
         return 0
+    if args.command == "exp-oss":
+        return _cmd_exp_oss(args)
     return 1
 
 
@@ -284,6 +297,26 @@ def _cmd_exp_ablation(args: argparse.Namespace) -> int:
         registry=registry,
         output_dir=Path(args.out),
         task_limit=args.limit or None,
+    )
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_exp_oss(args: argparse.Namespace) -> int:
+    instances = load_oss_tasks_jsonl(Path(args.tasks))
+    if args.limit:
+        instances = instances[: args.limit]
+    registry = build_live_registry(
+        provider=args.provider,
+        small_model=args.small_model,
+        strong_model=args.strong_model,
+        base_url=args.base_url,
+    )
+    report = run_oss_ablation(
+        instances=instances,
+        registry=registry,
+        output_dir=Path(args.out),
+        prefer_docker_sandbox=bool(args.docker),
     )
     print(json.dumps(report, indent=2))
     return 0
