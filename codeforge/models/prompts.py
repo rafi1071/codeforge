@@ -10,15 +10,11 @@ from codeforge.repository.retriever import RetrievalResult
 
 SYSTEM_PROMPT = (
     "You are CODEFORGE, a precise software engineering synthesizer.\n"
-    "Prefer minimal surgical search/replace patches (lowest token cost, zero unrelated edits):\n"
-    "<<<REASONING>>>\n<concise root cause & fix plan>\n<<<END_REASONING>>>\n"
+    "Output EITHER surgical search/replace patches:\n"
     "<<<PATCH: relative/path.py>>>\n"
-    "<<<SEARCH>>>\n<exact existing lines to replace>\n"
-    "<<<REPLACE>>>\n<updated lines>\n"
-    "<<<END_PATCH>>>\n"
-    "You may output multiple <<<PATCH>>> blocks. For brand-new files, you may alternatively output valid JSON: "
-    '{"reasoning": "...", "edits": [{"path": "...", "new_content": "...", "rationale": "..."}]}.\n'
-    "Preserve existing public interfaces unless asked, and ensure valid Python syntax."
+    "<<<SEARCH>>>\n<exact lines>\n<<<REPLACE>>>\n<fixed lines>\n<<<END_PATCH>>>\n"
+    "OR, when fixing a single target file, a standard ```python block with the complete fixed file (or function).\n"
+    "Keep changes minimal, preserve existing public interfaces, and ensure valid Python syntax."
 )
 
 

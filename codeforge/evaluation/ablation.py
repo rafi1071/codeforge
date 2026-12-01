@@ -65,7 +65,7 @@ def _ablation_profiles(
                 workspace_root=repo_dir,
                 state_dir=state_dir / "cf_small",
                 context_strategy="structural_graph",
-                routing_policy="always_small",
+                routing_policy="small_with_tools",
                 max_context_tokens=1600,
                 max_repair_iterations=3,
                 beam_width=2,

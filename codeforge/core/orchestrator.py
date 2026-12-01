@@ -109,6 +109,7 @@ class Orchestrator:
         last_prompt = ""
 
         attempted_tiers = 0
+        tried_adapters: list[object] = []
         for tier in routing.escalation_ladder:
             if tier == StrategyTier.DETERMINISTIC_TOOL:
                 if not parsed.is_deterministic_eligible or not parsed.deterministic_action:
@@ -129,6 +130,10 @@ class Orchestrator:
 
             if not self.registry.has(tier):
                 continue
+            adapter_obj = self.registry.get(tier)
+            if any(adapter_obj is prev for prev in tried_adapters):
+                continue
+            tried_adapters.append(adapter_obj)
 
             if attempted_tiers > 0:
                 escalations += 1
@@ -385,7 +390,11 @@ class Orchestrator:
                 cost += resp.cost_usd
 
                 try:
-                    edits = parse_model_edits(resp.raw_text, self.workspace_root)
+                    edits = parse_model_edits(
+                        resp.raw_text,
+                        self.workspace_root,
+                        default_targets=parsed.spec.target_files,
+                    )
                 except Exception as exc:
                     edits = []
                     resp_trace = f"{resp.reasoning_trace} [parse error: {exc}]".strip()

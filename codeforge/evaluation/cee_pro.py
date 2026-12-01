@@ -28,6 +28,7 @@ def _build_platform_files() -> dict[str, str]:
         "platform_app/services/webhook_router.py": _WEBHOOK_ROUTER_PY,
         "platform_app/services/task_scheduler.py": _TASK_SCHEDULER_PY,
         "platform_app/services/audit_pipeline.py": _AUDIT_PIPELINE_PY,
+        "tests/__init__.py": "",
         "tests/test_platform_smoke.py": _SMOKE_TEST_PY,
     }
     # Add 26 realistic distractor domain modules (analytics, billing, metrics, workers)

@@ -83,6 +83,19 @@ class AdaptiveRouter:
                 reason="Fixed smallest-model baseline",
             )
 
+        if self.policy == "small_with_tools":
+            ladder = (
+                [StrategyTier.DETERMINISTIC_TOOL, StrategyTier.SMALL_MODEL]
+                if features.is_deterministic >= 0.5
+                else [StrategyTier.SMALL_MODEL]
+            )
+            return RoutingDecision(
+                initial_tier=ladder[0],
+                escalation_ladder=ladder,
+                policy_name="small_with_tools",
+                reason="Deterministic AST tools + smallest model tier",
+            )
+
         if self.policy == "rule":
             tier = self._rule_select(features)
             ladder = self._build_ladder(tier, allow_escalation)

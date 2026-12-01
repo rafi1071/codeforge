@@ -55,6 +55,51 @@ class TestSurgicalEngineAndAblation(unittest.TestCase):
             edits2 = parse_model_edits(json_sr, root)
             self.assertIn("return x + 99", edits2[0].new_content)
 
+            # Markdown fenced single-function splice preserves bar() untouched
+            md_raw = "Here is the fixed foo:\n```python\ndef foo(x):\n    return x + 42\n```\n"
+            edits3 = parse_model_edits(md_raw, root, default_targets=["app.py"])
+            self.assertEqual(len(edits3), 1)
+            self.assertIn("return x + 42", edits3[0].new_content)
+            self.assertIn("def bar(y):", edits3[0].new_content)
+
+    def test_unittest_normalization_and_shared_tier_dedup(self) -> None:
+        from codeforge.execution.test_runner import TestRunner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            norm = TestRunner._normalize_command(root, [sys.executable, "-m", "unittest", "tests/test_mod.py", "-v"])
+            self.assertEqual(norm, [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-p", "test_mod.py", "-v"])
+
+            # Shared adapter between medium and strong tiers should not run redundant repair loops twice
+            (root / "m.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            (root / "tests" / "test_m.py").write_text(
+                "import unittest\nfrom m import f\nclass T(unittest.TestCase):\n"
+                "    def test_f(self): self.assertEqual(f(), 2)\n",
+                encoding="utf-8",
+            )
+            shared = ScriptedModelAdapter(
+                DEFAULT_TIERS["medium_model"],
+                lambda r: json.dumps({"edits": [{"path": "m.py", "new_content": f"def f():\n    return {10 + r.attempt}\n"}]}),
+            )
+            reg = TieredModelRegistry({
+                StrategyTier.MEDIUM_MODEL: shared,
+                StrategyTier.STRONG_MODEL: shared,
+            })
+            cfg = CodeforgeConfig(
+                workspace_root=root,
+                routing_policy="rule",
+                max_repair_iterations=2,
+                beam_width=1,
+                enable_adversarial_tests=False,
+            )
+            with Orchestrator(cfg, registry=reg) as orch:
+                res = orch.solve(
+                    TaskSpec(task_id="dedup-tier", description="Fix complex async race in m.py", target_files=["m.py"], test_command=[sys.executable, "-m", "unittest", "tests/test_m.py"])
+                )
+            self.assertFalse(res.success)
+            self.assertEqual(res.model_calls, 2)
+
     def test_duplicate_candidate_skipping_and_disabled_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

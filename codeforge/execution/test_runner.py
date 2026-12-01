@@ -28,19 +28,34 @@ class TestRunner:
         self.has_pytest = shutil.which("pytest") is not None
 
     def default_test_command(self, workspace_root: Path) -> list[str]:
-        """Choose pytest if installed, otherwise stdlib unittest discovery."""
+        """Choose pytest if installed, otherwise stdlib unittest discovery anchored inside tests/."""
         tests_dir = workspace_root / "tests"
         if self.has_pytest:
             return [sys.executable, "-m", "pytest", "-q"]
         if tests_dir.is_dir():
-            return [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"]
+            return [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-v"]
         return [sys.executable, "-m", "unittest", "discover", "-s", ".", "-p", "test_*.py", "-v"]
+
+    @staticmethod
+    def _normalize_command(workspace_root: Path, command: list[str]) -> list[str]:
+        """Prevent `site-packages/tests/__init__.py` shadowing when running unittest on `tests/*.py`."""
+        if (
+            len(command) >= 4
+            and command[1:3] == ["-m", "unittest"]
+            and command[3].startswith("tests/")
+            and command[3].endswith(".py")
+            and not (workspace_root / "tests" / "__init__.py").exists()
+        ):
+            fname = Path(command[3]).name
+            flags = [arg for arg in command[4:] if arg.startswith("-")]
+            return [command[0], "-m", "unittest", "discover", "-s", "tests", "-t", "tests", "-p", fname, *flags]
+        return command
 
     def capture_baseline_failures(
         self, workspace_root: Path, command: list[str] | None = None
     ) -> set[str]:
         """Identify tests already failing before any patch so regressions can be isolated."""
-        cmd = command or self.default_test_command(workspace_root)
+        cmd = self._normalize_command(workspace_root, command or self.default_test_command(workspace_root))
         raw = self.sandbox.run_with_edits(workspace_root, [], cmd)
         return self._extract_failed_cases(f"{raw.stdout}\n{raw.stderr}")
 
@@ -59,7 +74,7 @@ class TestRunner:
         extra_files: dict[str, str] | None = None,
     ) -> ExecutionOutcome:
         """Execute tests against proposed edits and return a scored ExecutionOutcome."""
-        cmd = command or self.default_test_command(workspace_root)
+        cmd = self._normalize_command(workspace_root, command or self.default_test_command(workspace_root))
         raw = self.sandbox.run_with_edits(workspace_root, edits, cmd, extra_files=extra_files)
         tests_run, tests_passed, tests_failed = self._parse_counts(raw.stdout, raw.stderr, raw.exit_code)
 

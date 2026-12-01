@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -14,7 +15,11 @@ _FILE_BLOCK_RE = re.compile(
     re.DOTALL,
 )
 _SEARCH_REPLACE_RE = re.compile(
-    r"<<<PATCH:\s*([^\n>]+?)\s*>>>\s*<<<SEARCH>>>\r?\n(.*?)\r?\n<<<REPLACE>>>\r?\n(.*?)\r?\n<<<END_PATCH>>>",
+    r"<<<PATCH:\s*([^\n>]+?)\s*>>>\s*<<<SEARCH>>>\r?\n(.*?)\r?\n<<<REPLACE>>>\r?\n(.*?)(?:\r?\n<<<END_PATCH>>>|$)",
+    re.DOTALL,
+)
+_MARKDOWN_PY_RE = re.compile(
+    r"(?:#\s*FILE:\s*([^\n]+\.py)\s*\r?\n)?```(?:python|py)?\s*\r?\n(.*?)\r?\n```",
     re.DOTALL,
 )
 _REASONING_RE = re.compile(
@@ -105,8 +110,49 @@ def _find_subsequence_indices(haystack: list[str], needle: list[str]) -> list[in
     return [i for i in range(n - m + 1) if haystack[i : i + m] == needle]
 
 
-def parse_model_edits(raw_text: str, workspace_root: Path) -> list[FileEdit]:
-    """Parse surgical <<<PATCH>>> hunks, JSON (search/replace or new_content), or <<<FILE>>> edits."""
+def _merge_markdown_snippet(current: str, snippet: str) -> str:
+    """Replace matching top-level AST symbol when snippet is partial, otherwise replace full file."""
+    if not current.strip():
+        return snippet
+    try:
+        cur_tree = ast.parse(current)
+        snip_tree = ast.parse(snippet)
+    except SyntaxError:
+        return snippet
+
+    cur_defs = {
+        n.name: n
+        for n in cur_tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
+    snip_defs = [
+        n
+        for n in snip_tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    # Only splice when snippet has a subset of top-level definitions and lacks module imports/other defs
+    has_imports = any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in snip_tree.body)
+    if (
+        not has_imports
+        and len(snip_defs) == 1
+        and snip_defs[0].name in cur_defs
+        and len(cur_defs) > 1
+    ):
+        target_node = cur_defs[snip_defs[0].name]
+        cur_lines = current.splitlines()
+        s_ln = target_node.lineno - 1
+        e_ln = getattr(target_node, "end_lineno", target_node.lineno)
+        updated = cur_lines[:s_ln] + snippet.rstrip().splitlines() + cur_lines[e_ln:]
+        return "\n".join(updated) + ("\n" if current.endswith("\n") else "")
+    return snippet
+
+
+def parse_model_edits(
+    raw_text: str,
+    workspace_root: Path,
+    default_targets: list[str] | None = None,
+) -> list[FileEdit]:
+    """Parse <<<PATCH>>> hunks, JSON, <<<FILE>>>, or markdown ```python blocks safely."""
     edits: list[FileEdit] = []
     file_buffers: dict[str, str] = {}
 
@@ -170,6 +216,23 @@ def parse_model_edits(raw_text: str, workspace_root: Path) -> list[FileEdit]:
         rel_norm = rel.strip().replace("\\", "/")
         validate_rel_path(workspace_root, rel_norm)
         edits.append(FileEdit(path=rel_norm, new_content=content))
+    if edits:
+        return edits
+
+    # 4. Fallback: standard markdown ```python code block (helps 1.5B models that ignore custom tags)
+    md_matches = _MARKDOWN_PY_RE.findall(raw_text)
+    if md_matches:
+        for explicit_path, snippet in md_matches:
+            rel_norm = explicit_path.strip().replace("\\", "/") if explicit_path else (
+                default_targets[0].replace("\\", "/") if default_targets and len(default_targets) == 1 else ""
+            )
+            if not rel_norm:
+                continue
+            current = _read_buf(rel_norm)
+            file_buffers[rel_norm] = _merge_markdown_snippet(current, snippet.strip() + "\n")
+        if file_buffers:
+            return [FileEdit(path=p, new_content=c, rationale="markdown_python") for p, c in file_buffers.items()]
+
     return edits
 
 

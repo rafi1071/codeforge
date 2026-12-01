@@ -27,6 +27,7 @@ class BenchmarkTask:
 
 _INITIAL_REPO_FILES: dict[str, str] = {
     "shop/__init__.py": '"""Sample multi-module e-commerce & workflow package for CEE-Mini."""\n',
+    "tests/__init__.py": "",
     "shop/billing.py": '''"""Billing tax and invoice calculations."""
 
 
