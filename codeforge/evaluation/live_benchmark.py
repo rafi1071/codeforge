@@ -30,19 +30,20 @@ def build_live_registry(
     strong_model: str = "Qwen/Qwen2.5-Coder-7B-Instruct",
     base_url: str = "",
     load_in_4bit: bool = True,
+    small_adapter_path: str | None = None,
 ) -> TieredModelRegistry:
     """Build a live TieredModelRegistry using cloud GPUs, Ollama, or remote APIs."""
     specs = {
-        StrategyTier.SMALL_MODEL: (small_model, DEFAULT_TIERS["small_model"]),
-        StrategyTier.MEDIUM_MODEL: (medium_model or strong_model, DEFAULT_TIERS["medium_model"]),
-        StrategyTier.STRONG_MODEL: (strong_model, DEFAULT_TIERS["strong_model"]),
+        StrategyTier.SMALL_MODEL: (small_model, DEFAULT_TIERS["small_model"], small_adapter_path),
+        StrategyTier.MEDIUM_MODEL: (medium_model or strong_model, DEFAULT_TIERS["medium_model"], None),
+        StrategyTier.STRONG_MODEL: (strong_model, DEFAULT_TIERS["strong_model"], None),
     }
 
-    adapter_cache: dict[tuple[str, str], ModelAdapter] = {}
+    adapter_cache: dict[tuple[str, str, str | None], ModelAdapter] = {}
     adapters: dict[StrategyTier, ModelAdapter] = {}
 
-    for tier, (model_id, base_cfg) in specs.items():
-        cache_key = (provider, model_id)
+    for tier, (model_id, base_cfg, adapter_path) in specs.items():
+        cache_key = (provider, model_id, adapter_path)
         if cache_key in adapter_cache:
             adapters[tier] = adapter_cache[cache_key]
             continue
@@ -57,16 +58,25 @@ def build_live_registry(
             base_url=base_url,
             api_key_env=base_cfg.api_key_env,
         )
-        adapter = _instantiate_adapter(provider, cfg, load_in_4bit=load_in_4bit)
+        adapter = _instantiate_adapter(
+            provider, cfg, load_in_4bit=load_in_4bit, lora_adapter_path=adapter_path
+        )
         adapter_cache[cache_key] = adapter
         adapters[tier] = adapter
 
     return TieredModelRegistry(adapters)
 
 
-def _instantiate_adapter(provider: str, cfg: ModelTierConfig, load_in_4bit: bool) -> ModelAdapter:
+def _instantiate_adapter(
+    provider: str,
+    cfg: ModelTierConfig,
+    load_in_4bit: bool,
+    lora_adapter_path: str | None = None,
+) -> ModelAdapter:
     if provider == "transformers":
-        return TransformersGPUAdapter(cfg, load_in_4bit=load_in_4bit)
+        return TransformersGPUAdapter(
+            cfg, load_in_4bit=load_in_4bit, lora_adapter_path=lora_adapter_path
+        )
     if provider == "ollama":
         return OllamaAdapter(cfg)
     if provider == "openai_compat":

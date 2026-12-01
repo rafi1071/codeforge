@@ -24,6 +24,41 @@ class GRPOTrainConfig:
     max_prompt_length: int = 2048
     max_completion_length: int = 1024
     lora_rank: int = 16
+    use_sandbox: bool = True
+    default_test_command: tuple[str, ...] = ()
+
+
+def build_grpo_reward_fn(cfg: GRPOTrainConfig, workspace_root: Path):
+    """Create a TRL-compatible GRPO reward callable backed by CODEFORGE static gate + sandbox."""
+
+    def codeforge_reward_func(completions: list[Any], **kwargs: Any) -> list[float]:
+        test_commands = kwargs.get("test_command") or []
+        expected_files_col = kwargs.get("expected_files") or []
+        rewards: list[float] = []
+        for idx, comp in enumerate(completions):
+            text = comp[0]["content"] if isinstance(comp, list) and comp else str(comp)
+            row_cmd = (
+                list(test_commands[idx])
+                if idx < len(test_commands) and test_commands[idx]
+                else list(cfg.default_test_command)
+            )
+            row_targets = (
+                list(expected_files_col[idx])
+                if idx < len(expected_files_col) and expected_files_col[idx]
+                else None
+            )
+            rewards.append(
+                score_completion_reward(
+                    text,
+                    workspace_root,
+                    test_command=row_cmd or None,
+                    use_sandbox=cfg.use_sandbox and bool(row_cmd),
+                    default_targets=row_targets,
+                )
+            )
+        return rewards
+
+    return codeforge_reward_func
 
 
 def train_grpo(cfg: GRPOTrainConfig, workspace_root: Path) -> Path:
@@ -40,14 +75,18 @@ def train_grpo(cfg: GRPOTrainConfig, workspace_root: Path) -> Path:
     from trl import GRPOConfig, GRPOTrainer  # type: ignore
 
     model, tokenizer = _load_lora_model(cfg)
-    train_ds = Dataset.from_list([{"prompt": r["prompt"], "task_id": r.get("task_id", "")} for r in rows])
-
-    def codeforge_reward_func(completions: list[Any], **_kwargs: Any) -> list[float]:
-        rewards: list[float] = []
-        for comp in completions:
-            text = comp[0]["content"] if isinstance(comp, list) and comp else str(comp)
-            rewards.append(score_completion_reward(text, workspace_root, use_sandbox=False))
-        return rewards
+    train_ds = Dataset.from_list(
+        [
+            {
+                "prompt": r["prompt"],
+                "task_id": r.get("task_id", ""),
+                "test_command": r.get("test_command") or [],
+                "expected_files": r.get("expected_files") or [],
+            }
+            for r in rows
+        ]
+    )
+    codeforge_reward_func = build_grpo_reward_fn(cfg, workspace_root)
 
     grpo_args = GRPOConfig(
         output_dir=str(cfg.output_dir),
@@ -108,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default="checkpoints/codeforge_grpo_lora")
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--max-steps", type=int, default=100)
+    parser.add_argument("--no-sandbox", action="store_true", help="Disable sandboxed unit-test execution during reward scoring")
     args = parser.parse_args(argv)
 
     cfg = GRPOTrainConfig(
@@ -115,6 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         dataset_jsonl=Path(args.dataset),
         output_dir=Path(args.out),
         max_steps=args.max_steps,
+        use_sandbox=not args.no_sandbox,
     )
     out = train_grpo(cfg, Path(args.workspace).resolve())
     print(f"Saved Stage-5 GRPO LoRA weights to {out}")

@@ -172,9 +172,15 @@ class OllamaAdapter(ModelAdapter):
 class TransformersGPUAdapter(ModelAdapter):
     """Runs open-weight Hugging Face models on Colab/Kaggle cloud GPUs (with optional 4-bit quantization)."""
 
-    def __init__(self, tier_cfg: ModelTierConfig, load_in_4bit: bool = True) -> None:
+    def __init__(
+        self,
+        tier_cfg: ModelTierConfig,
+        load_in_4bit: bool = True,
+        lora_adapter_path: str | None = None,
+    ) -> None:
         self.cfg = tier_cfg
         self.load_in_4bit = load_in_4bit
+        self.lora_adapter_path = lora_adapter_path
         self._tokenizer: Any = None
         self._model: Any = None
 
@@ -202,6 +208,10 @@ class TransformersGPUAdapter(ModelAdapter):
             kwargs["torch_dtype"] = torch.float16
 
         model = AutoModelForCausalLM.from_pretrained(self.cfg.model_id, **kwargs)
+        if self.lora_adapter_path:
+            from peft import PeftModel  # type: ignore
+
+            model = PeftModel.from_pretrained(model, self.lora_adapter_path)
         model.eval()
         self._tokenizer = tokenizer
         self._model = model

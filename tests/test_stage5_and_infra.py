@@ -13,6 +13,7 @@ from codeforge.core.state import StrategyTier, TaskSpec
 from codeforge.evaluation.oss_benchmark import evaluate_oss_tasks, load_oss_tasks_jsonl
 from codeforge.execution.docker_sandbox import DockerSandbox, select_sandbox_backend
 from codeforge.learning.dataset_builder import export_training_datasets, score_completion_reward
+from codeforge.learning.grpo_trainer import GRPOTrainConfig, build_grpo_reward_fn
 from codeforge.models.adapters import ScriptedModelAdapter, TieredModelRegistry
 from codeforge.models.base import ModelRequest
 from codeforge.repository.repo_map import RepoMapBuilder
@@ -140,21 +141,60 @@ class TestStage5AndInfra(unittest.TestCase):
             )
             self.assertEqual(full_reward, 2.0)
 
-            # Verify Stage-5 SFT & GRPO dataset exporter + deduplication
+            # Verify Stage-5 SFT, GRPO & DPO dataset exporter + sandboxed GRPO reward callback
             traj = tmp_path / "trajectories.jsonl"
-            rec = {
+            rec_win = {
                 "task_id": "oss-1",
                 "success": True,
                 "strategy_used": "small_model",
+                "solution_strategy": "surgical_single_fn",
+                "test_command": [sys.executable, "-m", "unittest", "tests/test_mathlib.py"],
+                "target_files": ["mathlib.py"],
                 "prompt": "Fix double",
                 "verified_edits": [{"path": "mathlib.py", "new_content": "def double(n: int) -> int:\n    return n * 2\n", "rationale": "fix"}],
-                "candidate_traces": [{"exec_passed": True, "reasoning_trace": "multiply by 2"}],
+                "candidate_traces": [
+                    {
+                        "solution_strategy": "broad_rewrite",
+                        "exec_passed": False,
+                        "failure_category": "regression",
+                        "reasoning_trace": "wrong return",
+                        "edits": [{"path": "mathlib.py", "new_content": "def double(n: int) -> int:\n    return n + 1\n"}],
+                    },
+                    {"solution_strategy": "surgical_single_fn", "exec_passed": True, "reasoning_trace": "multiply by 2"},
+                ],
             }
-            traj.write_text(json.dumps(rec) + "\n" + json.dumps(rec) + "\n", encoding="utf-8")
+            rec_fail = {
+                "task_id": "oss-2",
+                "success": False,
+                "strategy_used": "small_model",
+                "target_files": ["mathlib.py"],
+                "test_command": [sys.executable, "-m", "unittest", "tests/test_mathlib.py"],
+                "prompt": "Fix triple",
+                "verified_edits": [],
+                "candidate_traces": [],
+            }
+            traj.write_text(
+                json.dumps(rec_win) + "\n" + json.dumps(rec_win) + "\n" + json.dumps(rec_fail) + "\n",
+                encoding="utf-8",
+            )
             ds_sum = export_training_datasets(traj, tmp_path / "datasets")
-            self.assertEqual(ds_sum.raw_records, 2)
+            self.assertEqual(ds_sum.raw_records, 3)
             self.assertEqual(ds_sum.deduped_sft_examples, 1)
-            self.assertEqual(ds_sum.grpo_prompts, 1)
+            self.assertEqual(ds_sum.grpo_prompts, 2)
+            self.assertEqual(ds_sum.dpo_pairs, 1)
+            self.assertTrue(Path(ds_sum.dpo_path).exists())
+
+            reward_fn = build_grpo_reward_fn(GRPOTrainConfig(use_sandbox=True), oss_repo)
+            grpo_scores = reward_fn(
+                ["not a patch", bad_syntax, good_json],
+                test_command=[
+                    [sys.executable, "-m", "unittest", "tests/test_mathlib.py"],
+                    [sys.executable, "-m", "unittest", "tests/test_mathlib.py"],
+                    [sys.executable, "-m", "unittest", "tests/test_mathlib.py"],
+                ],
+                expected_files=[["mathlib.py"], ["mathlib.py"], ["mathlib.py"]],
+            )
+            self.assertEqual(grpo_scores, [-1.0, -0.3, 2.0])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from codeforge.core.state import FailureCategory, StrategyTier
+from codeforge.core.state import EditStrategy, FailureCategory, StrategyTier
 from codeforge.intelligence.features import TaskFeatureVector
 from codeforge.intelligence.memory import ExperienceMemory
 from codeforge.intelligence.router import AdaptiveRouter
@@ -29,10 +29,14 @@ class TestRouterAndMemory(unittest.TestCase):
             bandit = AdaptiveRouter("adaptive_bandit", weights_path=weights_path)
             self.assertEqual(bandit.route(easy_det).initial_tier, StrategyTier.DETERMINISTIC_TOOL)
             bandit.update(easy_llm, StrategyTier.SMALL_MODEL, success=True, cost_usd=0.0001)
+            bandit.update_strategy(easy_llm, EditStrategy.DEPENDENCY_PATCH, passed=True, pass_ratio=1.0, regression_count=0)
+            bandit.update_strategy(easy_llm, EditStrategy.BROAD_REWRITE, passed=False, pass_ratio=0.0, regression_count=1)
             self.assertTrue(weights_path.exists())
 
             reloaded = AdaptiveRouter("adaptive_bandit", weights_path=weights_path)
             self.assertGreater(reloaded._counts[StrategyTier.SMALL_MODEL], 1)
+            self.assertGreater(reloaded._strategy_counts[EditStrategy.DEPENDENCY_PATCH], 1)
+            self.assertEqual(len(reloaded.route(hard_llm).recommended_strategies), 4)
 
     def test_experience_memory_three_layers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

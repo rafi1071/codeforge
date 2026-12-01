@@ -17,15 +17,29 @@ SYSTEM_PROMPT = (
     "Keep changes minimal, preserve existing public interfaces, and ensure valid Python syntax."
 )
 
+STRATEGY_DIRECTIVES = {
+    "surgical_single_fn": "Modify only the defective function/method cleanly; preserve existing callers and signatures.",
+    "dependency_patch": "Check callers/imports across listed dependencies and update all interacting sites consistently.",
+    "expand_context_first": "Inspect cross-module interfaces; if a needed dependency file is omitted, emit <<<NEED_CONTEXT: relative/path.py>>>.",
+    "broad_rewrite": "Refactor the full target block/module cleanly when isolated tweaks leave invariants broken.",
+}
+
 
 def build_initial_prompt(
     parsed: ParsedTask,
     retrieval: RetrievalResult,
     procedural_hints: list[ProceduralStrategy] | None = None,
     repo_map: str = "",
+    solution_strategy: str = "",
+    solution_plan: str = "",
 ) -> str:
-    """Construct compact initial prompt grounded in structural repository slices and repo map."""
+    """Construct compact initial prompt grounded in structural repository slices and plan."""
     parts = [f"TASK ({parsed.intent}): {parsed.spec.description}"]
+    if solution_strategy:
+        directive = STRATEGY_DIRECTIVES.get(solution_strategy, "")
+        parts.append(f"STRATEGY ({solution_strategy}): {directive}" if directive else f"STRATEGY: {solution_strategy}")
+    if solution_plan:
+        parts.append(solution_plan)
     if parsed.spec.acceptance_criteria:
         parts.append("ACCEPTANCE CRITERIA:\n- " + "\n- ".join(parsed.spec.acceptance_criteria))
     if parsed.spec.target_files:
@@ -53,12 +67,16 @@ def build_repair_prompt(
     localized_error: str,
     retrieval: RetrievalResult,
     procedural_hints: list[ProceduralStrategy] | None = None,
+    solution_strategy: str = "",
 ) -> str:
     """Construct compact repair prompt carrying localized traceback and concise diff/context."""
+    strat_tag = f", strategy={solution_strategy}" if solution_strategy else ""
     parts = [
         f"TASK ({parsed.intent}): {parsed.spec.description}",
-        f"REPAIR NEEDED (prior tier={prior.tier.value}, failure_class={failure_category}):\n{localized_error}",
+        f"REPAIR NEEDED (prior tier={prior.tier.value}{strat_tag}, failure_class={failure_category}):\n{localized_error}",
     ]
+    if solution_strategy and solution_strategy in STRATEGY_DIRECTIVES:
+        parts.append(f"NEXT STRATEGY ({solution_strategy}): {STRATEGY_DIRECTIVES[solution_strategy]}")
     if procedural_hints:
         hints = "\n".join(
             f"- [{h.failure_category} x{h.verified_successes}] {h.guidance}"
@@ -86,6 +104,15 @@ def build_repair_prompt(
                 )
                 prior_blocks.append(diff or f"# PRIOR CANDIDATE FILE: {e.path}\n{e.new_content}")
         parts.append("\n\n".join(prior_blocks))
+        if "+expanded" in retrieval.strategy:
+            edited_paths = {e.path for e in prior.edits}
+            extra_blocks = [
+                f"# EXPANDED CONTEXT FILE: {sl.path} (reason={sl.reason})\n{sl.content}"
+                for sl in retrieval.slices
+                if sl.path not in edited_paths and sl.reason.startswith(("requested_", "expanded_"))
+            ]
+            if extra_blocks:
+                parts.append("\n\n".join(extra_blocks))
     else:
         parts.append(retrieval.format_context())
 

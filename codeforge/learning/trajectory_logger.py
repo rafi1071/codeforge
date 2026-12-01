@@ -24,14 +24,18 @@ class TrajectoryLogger:
         prompt: str,
         candidates: list[PatchCandidate],
         result: TaskResult,
+        test_command: list[str] | None = None,
     ) -> None:
-        """Append a structured episode record containing preference/search contrast data."""
+        """Append a structured episode record containing verified winners and failed strategy traces."""
         record = {
             "timestamp": time.time(),
             "task_id": spec.task_id,
             "description": spec.description,
+            "target_files": list(spec.target_files),
+            "test_command": list(test_command or spec.test_command),
             "success": result.success,
             "strategy_used": result.strategy_used.value,
+            "solution_strategy": result.solution_strategy,
             "context_strategy": context_strategy,
             "escalations": result.escalations,
             "iterations": result.iterations,
@@ -44,12 +48,15 @@ class TrajectoryLogger:
                 {
                     "candidate_id": c.candidate_id,
                     "tier": c.tier.value,
+                    "solution_strategy": c.solution_strategy,
                     "iteration": c.iteration,
                     "reasoning_trace": c.reasoning_trace,
                     "static_passed": c.static_gate.passed if c.static_gate else False,
                     "exec_passed": c.execution.passed if c.execution else False,
                     "pass_ratio": c.execution.pass_ratio if c.execution else 0.0,
+                    "regression_count": c.execution.regression_count if c.execution else 0,
                     "failure_category": c.execution.failure_category.value if c.execution else "none",
+                    "edits": [asdict(e) for e in c.edits] if c.edits else [],
                 }
                 for c in candidates
             ],

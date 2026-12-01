@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from pathlib import Path
 
 from codeforge.config import CodeforgeConfig
 from codeforge.core.state import (
+    EditStrategy,
     ExecutionOutcome,
     FailureCategory,
     FileEdit,
@@ -18,11 +20,11 @@ from codeforge.core.state import (
     TaskSpec,
 )
 from codeforge.core.task_parser import TaskParser
-from codeforge.execution.patcher import apply_edits_to_dir, parse_model_edits
+from codeforge.execution.patcher import apply_edits_to_dir, parse_context_requests, parse_model_edits
 from codeforge.execution.static_gate import StaticPruningGate
 from codeforge.execution.test_runner import TestRunner
 from codeforge.intelligence.ast_tools import DeterministicToolbox
-from codeforge.intelligence.features import TaskFeatureExtractor
+from codeforge.intelligence.features import TaskFeatureExtractor, TaskFeatureVector
 from codeforge.intelligence.memory import ExperienceMemory, ProceduralStrategy
 from codeforge.intelligence.router import AdaptiveRouter
 from codeforge.learning.trajectory_logger import TrajectoryLogger
@@ -107,6 +109,8 @@ class Orchestrator:
         escalations = 0
         winning_candidate: PatchCandidate | None = None
         last_prompt = ""
+        last_plan = ""
+        final_inspected_files = retrieval.files_inspected
 
         attempted_tiers = 0
         tried_adapters: list[object] = []
@@ -142,7 +146,9 @@ class Orchestrator:
             tier_winner, tier_cands, stats = self._run_model_tier(
                 parsed=parsed,
                 retrieval=retrieval,
+                features=features,
                 tier=tier,
+                strategy_order=routing.recommended_strategies,
                 test_cmd=test_cmd,
                 baseline_failures=baseline_failures,
                 prior_failures=prior_failures_seen,
@@ -154,7 +160,9 @@ class Orchestrator:
             total_model_cost += stats["cost_usd"]
             total_cpu_sec += stats["cpu_sec"]
             peak_rss_mb = max(peak_rss_mb, stats["peak_rss_mb"])
-            last_prompt = stats["last_prompt"]
+            last_prompt = stats["last_prompt"] or last_prompt
+            last_plan = stats["last_plan"] or last_plan
+            final_inspected_files = max(final_inspected_files, int(stats["files_inspected"]))
 
             if tier_winner is not None:
                 winning_candidate = tier_winner
@@ -229,7 +237,7 @@ class Orchestrator:
             model_calls=total_model_calls,
             input_tokens=total_in_tokens,
             output_tokens=total_out_tokens,
-            context_files_inspected=retrieval.files_inspected,
+            context_files_inspected=final_inspected_files,
             wall_time_sec=wall_time,
             cpu_time_sec=round(total_cpu_sec, 4),
             peak_rss_mb=round(peak_rss_mb, 2),
@@ -240,15 +248,22 @@ class Orchestrator:
             error_summary=err_sum,
             adversarial_probes_passed=adv_passed,
             adversarial_probes_total=adv_total,
+            solution_strategy=(
+                best_candidate.solution_strategy
+                if best_candidate
+                else routing.recommended_strategies[0].value
+            ),
+            plan_summary=last_plan,
         )
 
-        if self.config.log_trajectories and success:
+        if self.config.log_trajectories:
             self.trajectory_logger.log(
                 spec=spec,
                 context_strategy=self.config.context_strategy,
                 prompt=last_prompt or parsed.spec.description,
                 candidates=candidates,
                 result=result,
+                test_command=test_cmd,
             )
 
         return result
@@ -285,11 +300,70 @@ class Orchestrator:
             execution=outcome,
         )
 
+    def _choose_branch_strategy(
+        self,
+        strategy_order: list[EditStrategy],
+        sample_idx: int,
+        parent_branch: PatchCandidate | None,
+    ) -> EditStrategy:
+        """Select a branch strategy: diverse on initial beam, adaptive pivot after regression."""
+        order = strategy_order or [EditStrategy.SURGICAL_SINGLE_FN]
+        if parent_branch is None:
+            return order[sample_idx % len(order)]
+        prior_strat = parent_branch.solution_strategy
+        regressed = bool(parent_branch.execution and parent_branch.execution.regression_count > 0)
+        if regressed or (parent_branch.iteration >= 1):
+            for st in order:
+                if st.value != prior_strat:
+                    return st
+        try:
+            return EditStrategy(prior_strat)
+        except ValueError:
+            return order[0]
+
+    def _maybe_expand_context(
+        self,
+        active_retrieval: RetrievalResult,
+        requested_paths: list[str],
+        text_signal: str,
+        regressed: bool = False,
+    ) -> RetrievalResult:
+        """Expand retrieval when model asks for files or failure indicates missing cross-module context."""
+        if not self.config.enable_dynamic_context_expansion:
+            return active_retrieval
+        cross_module_cues = (
+            "ImportError",
+            "ModuleNotFoundError",
+            "NameError",
+            "AttributeError",
+            "Undefined name",
+        )
+        has_missing_dep = bool(requested_paths) or regressed or any(cue in text_signal for cue in cross_module_cues)
+        if not has_missing_dep:
+            return active_retrieval
+        stop_words = {"self", "None", "True", "False", "line", "file", "test", "tests", "error", "assert", "return"}
+        path_hits = [p for p in re.findall(r"([\w./\\-]+\.py)", text_signal) if not p.endswith("syntax.py")]
+        ident_hits = [
+            w for w in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", text_signal)
+            if len(w) >= 4 and w not in stop_words
+        ][:8]
+        extra_paths = list(dict.fromkeys([*requested_paths, *path_hits]))
+        if not extra_paths and not ident_hits:
+            return active_retrieval
+        return self.retriever.expand_retrieval(
+            active_retrieval,
+            extra_paths=extra_paths,
+            extra_keywords=ident_hits,
+            additional_budget=600,
+        )
+
     def _run_model_tier(
         self,
         parsed: ParsedTask,
         retrieval: RetrievalResult,
+        features: TaskFeatureVector,
         tier: StrategyTier,
+        strategy_order: list[EditStrategy],
         test_cmd: list[str],
         baseline_failures: set[str],
         prior_failures: list[FailureCategory],
@@ -303,8 +377,10 @@ class Orchestrator:
         cpu_sec = 0.0
         peak_rss = 0.0
         last_prompt = ""
+        last_plan = ""
+        active_retrieval = retrieval
 
-        # Active-inference frontier tree search: expand beam_width initial branches, then repair highest-scoring unexpanded branch
+        # Active-inference frontier tree search: diverse EditStrategies at root, then adaptive repair
         frontier: list[PatchCandidate] = []
         expanded_ids: set[str] = set()
         seen_edit_hashes: set[str] = set()
@@ -313,6 +389,20 @@ class Orchestrator:
             if (self.config.include_repo_map and self.config.context_strategy == "structural_graph")
             else ""
         )
+
+        def _pack_stats() -> dict:
+            return {
+                "calls": calls,
+                "in_tokens": in_tok,
+                "out_tokens": out_tok,
+                "cost_usd": cost,
+                "cpu_sec": cpu_sec,
+                "peak_rss_mb": peak_rss,
+                "last_prompt": last_prompt,
+                "last_plan": last_plan,
+                "files_inspected": active_retrieval.files_inspected,
+            }
+
         for iteration in range(self.config.max_repair_iterations):
             mem_hints: list[ProceduralStrategy] = []
             if self.config.enable_memory:
@@ -327,12 +417,29 @@ class Orchestrator:
 
             n_samples = self.config.beam_width if (iteration == 0 and parent_branch is None) else 1
             for sample_idx in range(n_samples):
+                branch_strategy = self._choose_branch_strategy(strategy_order, sample_idx, parent_branch)
+                if (
+                    branch_strategy == EditStrategy.EXPAND_CONTEXT_FIRST
+                    and self.config.enable_dynamic_context_expansion
+                    and "+expanded" not in active_retrieval.strategy
+                    and self.config.context_strategy == "structural_graph"
+                ):
+                    active_retrieval = self.retriever.expand_retrieval(
+                        active_retrieval,
+                        extra_keywords=parsed.symbol_hints + parsed.keywords,
+                        additional_budget=600,
+                    )
+
                 if parent_branch is None:
+                    plan_text = self.retriever.build_solution_plan(parsed, active_retrieval, branch_strategy)
+                    last_plan = plan_text
                     prompt = build_initial_prompt(
                         parsed,
-                        retrieval,
+                        active_retrieval,
                         procedural_hints=mem_hints,
                         repo_map=repo_map,
+                        solution_strategy=branch_strategy.value,
+                        solution_plan=plan_text,
                     )
                     feedback_str = ""
                     temp = 0.1 if sample_idx == 0 else min(0.6, 0.2 + 0.15 * sample_idx)
@@ -347,13 +454,18 @@ class Orchestrator:
                         if parent_branch.execution and parent_branch.execution.localized_error
                         else "; ".join(parent_branch.static_gate.errors if parent_branch.static_gate else [])
                     )
+                    regressed = bool(parent_branch.execution and parent_branch.execution.regression_count > 0)
+                    active_retrieval = self._maybe_expand_context(
+                        active_retrieval, [], feedback_str, regressed=regressed
+                    )
                     prompt = build_repair_prompt(
                         parsed,
                         parent_branch,
                         failure_category=fail_cat,
                         localized_error=feedback_str,
-                        retrieval=retrieval,
+                        retrieval=active_retrieval,
                         procedural_hints=mem_hints,
+                        solution_strategy=branch_strategy.value,
                     )
                     temp = 0.2
 
@@ -368,11 +480,10 @@ class Orchestrator:
                             temperature=temp,
                             attempt=iteration,
                             feedback=feedback_str,
-                            metadata={"sample_idx": sample_idx},
+                            metadata={"sample_idx": sample_idx, "solution_strategy": branch_strategy.value},
                         )
                     )
                 except Exception as exc:
-                    # Handle transient API/network failures gracefully without aborting the benchmark
                     cand = PatchCandidate(
                         candidate_id=f"{tier.value}-it{iteration}-s{sample_idx}",
                         tier=tier,
@@ -380,6 +491,7 @@ class Orchestrator:
                         reasoning_trace=f"Model call error: {exc}",
                         parent_id=parent_branch.candidate_id if parent_branch else None,
                         iteration=iteration,
+                        solution_strategy=branch_strategy.value,
                     )
                     tier_cands.append(cand)
                     prior_failures.append(FailureCategory.INTEGRATION)
@@ -389,6 +501,7 @@ class Orchestrator:
                 out_tok += resp.output_tokens
                 cost += resp.cost_usd
 
+                req_paths = parse_context_requests(resp.raw_text, self.workspace_root)
                 try:
                     edits = parse_model_edits(
                         resp.raw_text,
@@ -401,6 +514,10 @@ class Orchestrator:
                 else:
                     resp_trace = resp.reasoning_trace
 
+                if req_paths and not edits:
+                    active_retrieval = self._maybe_expand_context(active_retrieval, req_paths, resp.raw_text)
+                    resp_trace = f"{resp_trace} [expanded context: {', '.join(req_paths)}]".strip()
+
                 cand = PatchCandidate(
                     candidate_id=f"{tier.value}-it{iteration}-s{sample_idx}",
                     tier=tier,
@@ -411,6 +528,7 @@ class Orchestrator:
                     model_cost_usd=resp.cost_usd,
                     parent_id=parent_branch.candidate_id if parent_branch else None,
                     iteration=iteration,
+                    solution_strategy=branch_strategy.value,
                 )
                 edit_sig = hashlib.sha256(
                     "\0".join(f"{e.path}\0{e.new_content}" for e in edits).encode("utf-8")
@@ -434,28 +552,28 @@ class Orchestrator:
                     peak_rss = max(peak_rss, cand.execution.peak_rss_mb)
                     if not cand.execution.passed:
                         prior_failures.append(cand.execution.failure_category)
+                    if self.config.enable_strategy_bandit:
+                        self.router.update_strategy(
+                            features,
+                            branch_strategy,
+                            passed=cand.execution.passed,
+                            pass_ratio=cand.execution.pass_ratio,
+                            regression_count=cand.execution.regression_count,
+                        )
                 else:
                     prior_failures.append(FailureCategory.SYNTAX)
+                    if self.config.enable_strategy_bandit:
+                        self.router.update_strategy(
+                            features,
+                            branch_strategy,
+                            passed=False,
+                            pass_ratio=0.0,
+                            regression_count=0,
+                        )
 
                 tier_cands.append(cand)
                 frontier.append(cand)
                 if cand.execution and cand.execution.passed:
-                    return cand, tier_cands, {
-                        "calls": calls,
-                        "in_tokens": in_tok,
-                        "out_tokens": out_tok,
-                        "cost_usd": cost,
-                        "cpu_sec": cpu_sec,
-                        "peak_rss_mb": peak_rss,
-                        "last_prompt": last_prompt,
-                    }
+                    return cand, tier_cands, _pack_stats()
 
-        return None, tier_cands, {
-            "calls": calls,
-            "in_tokens": in_tok,
-            "out_tokens": out_tok,
-            "cost_usd": cost,
-            "cpu_sec": cpu_sec,
-            "peak_rss_mb": peak_rss,
-            "last_prompt": last_prompt,
-        }
+        return None, tier_cands, _pack_stats()

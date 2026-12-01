@@ -190,6 +190,75 @@ class TestSurgicalEngineAndAblation(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertEqual(met["memory"]["successful_episodes"], 1)
 
+    def test_dynamic_context_expansion_plan_and_failed_trajectory_logging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+            (root / "helper.py").write_text("SCALE_FACTOR = 4\n", encoding="utf-8")
+            (root / "calc.py").write_text("from helper import SCALE_FACTOR\ndef run(x: int) -> int:\n    return x\n", encoding="utf-8")
+            (root / "tests" / "test_calc.py").write_text(
+                "import unittest\nfrom calc import run\nclass T(unittest.TestCase):\n"
+                "    def test_r(self): self.assertEqual(run(3), 12)\n",
+                encoding="utf-8",
+            )
+
+            seen_prompts: list[str] = []
+
+            def responder(req: ModelRequest) -> str:
+                seen_prompts.append(req.user_prompt)
+                if req.attempt == 0:
+                    return "<<<NEED_CONTEXT: helper.py>>>"
+                return json.dumps({
+                    "reasoning": "multiply using SCALE_FACTOR",
+                    "edits": [{"path": "calc.py", "new_content": "from helper import SCALE_FACTOR\ndef run(x: int) -> int:\n    return x * SCALE_FACTOR\n"}],
+                })
+
+            reg = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], responder)
+            })
+            cfg = CodeforgeConfig(
+                workspace_root=root,
+                routing_policy="always_small",
+                max_context_tokens=160,
+                max_repair_iterations=2,
+                beam_width=1,
+                enable_adversarial_tests=False,
+                log_trajectories=True,
+            )
+            with Orchestrator(cfg, registry=reg) as orch:
+                res = orch.solve(
+                    TaskSpec(task_id="expand-1", description="Fix run in calc.py", target_files=["calc.py"], test_command=[sys.executable, "-m", "unittest", "tests/test_calc.py"])
+                )
+            self.assertTrue(res.success)
+            self.assertIn("SOLUTION PLAN", seen_prompts[0])
+            self.assertIn("SCALE_FACTOR = 4", seen_prompts[1])
+            self.assertIn("SOLUTION PLAN", res.plan_summary)
+
+            # Failing tasks should also log trajectories for RL/GRPO practice
+            reg_fail = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], lambda _r: "cannot solve")
+            })
+            cfg_fail = CodeforgeConfig(
+                workspace_root=root,
+                state_dir=Path(tmp) / "fail_state",
+                routing_policy="always_small",
+                max_repair_iterations=1,
+                beam_width=1,
+                enable_adversarial_tests=False,
+                log_trajectories=True,
+            )
+            with Orchestrator(cfg_fail, registry=reg_fail) as orch:
+                res_fail = orch.solve(
+                    TaskSpec(task_id="fail-1", description="Fix run in calc.py", target_files=["calc.py"], test_command=[sys.executable, "-m", "unittest", "tests/test_calc.py"])
+                )
+            self.assertFalse(res_fail.success)
+            fail_log = (Path(tmp) / "fail_state" / "trajectories.jsonl").read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(fail_log), 1)
+            fail_rec = json.loads(fail_log[0])
+            self.assertFalse(fail_rec["success"])
+            self.assertTrue(fail_rec["test_command"])
+
 
 if __name__ == "__main__":
     unittest.main()

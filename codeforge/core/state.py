@@ -30,6 +30,15 @@ class StrategyTier(str, Enum):
     STRONG_MODEL = "strong_model"
 
 
+class EditStrategy(str, Enum):
+    """Engineering solution strategies learned via execution and regression feedback."""
+
+    SURGICAL_SINGLE_FN = "surgical_single_fn"
+    DEPENDENCY_PATCH = "dependency_patch"
+    EXPAND_CONTEXT_FIRST = "expand_context_first"
+    BROAD_REWRITE = "broad_rewrite"
+
+
 @dataclass
 class TaskSpec:
     """Normalized representation of an engineering request."""
@@ -125,6 +134,7 @@ class PatchCandidate:
     execution: ExecutionOutcome | None = None
     parent_id: str | None = None
     iteration: int = 0
+    solution_strategy: str = EditStrategy.SURGICAL_SINGLE_FN.value
 
     @property
     def score(self) -> tuple[int, int, float, int, int]:
@@ -161,3 +171,5 @@ class TaskResult:
     retrieved_memories: list[str] = field(default_factory=list)
     adversarial_probes_passed: int = 0
     adversarial_probes_total: int = 0
+    solution_strategy: str = EditStrategy.SURGICAL_SINGLE_FN.value
+    plan_summary: str = ""

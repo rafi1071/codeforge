@@ -117,11 +117,13 @@ class CodeforgeConfig:
     sandbox_timeout_seconds: float = 15.0
     max_context_tokens: int = 4096
     context_strategy: str = "structural_graph"  # "sequential" | "keyword" | "structural_graph"
-    routing_policy: str = "adaptive_bandit"     # "always_strong" | "always_small" | "rule" | "adaptive_bandit"
+    routing_policy: str = "adaptive_bandit"     # "always_strong" | "always_small" | "small_with_tools" | "rule" | "adaptive_bandit"
     enable_static_gate: bool = True
     allow_escalation: bool = True
     prefer_docker_sandbox: bool = False
     include_repo_map: bool = True
+    enable_dynamic_context_expansion: bool = True
+    enable_strategy_bandit: bool = True
     enable_adversarial_tests: bool = True
     enable_memory: bool = True
     log_trajectories: bool = True

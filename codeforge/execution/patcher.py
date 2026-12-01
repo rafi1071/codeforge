@@ -236,6 +236,35 @@ def parse_model_edits(
     return edits
 
 
+def parse_context_requests(raw_text: str, workspace_root: Path) -> list[str]:
+    """Parse optional <<<NEED_CONTEXT: rel/path.py>>> or JSON need_context requests safely."""
+    raw_candidates: list[str] = list(re.findall(r"<<<NEED_CONTEXT:\s*([^\n>]+?)\s*>>>", raw_text))
+    json_str = raw_text.strip()
+    m_json = _JSON_BLOCK_RE.search(raw_text)
+    if m_json:
+        json_str = m_json.group(1)
+    if json_str.startswith("{"):
+        try:
+            obj = json.loads(json_str)
+            if isinstance(obj, dict) and isinstance(obj.get("need_context"), list):
+                raw_candidates.extend(str(item) for item in obj["need_context"])
+        except json.JSONDecodeError:
+            pass
+
+    requested: list[str] = []
+    seen: set[str] = set()
+    for raw_path in raw_candidates:
+        norm = raw_path.strip().replace("\\", "/")
+        try:
+            validate_rel_path(workspace_root, norm)
+        except ValueError:
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            requested.append(norm)
+    return requested
+
+
 def apply_edits_to_dir(root: Path, edits: list[FileEdit]) -> list[Path]:
     """Write validated edits to root directory and return written absolute paths."""
     written: list[Path] = []

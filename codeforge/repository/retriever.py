@@ -7,7 +7,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from codeforge.core.state import ParsedTask
+from codeforge.core.state import EditStrategy, ParsedTask
 from codeforge.repository.store import RepositoryGraphStore
 
 
@@ -321,3 +321,103 @@ class RepositoryRetriever:
 
         head = "\n".join(lines[: min(40, len(lines))])
         return head, 1, min(40, len(lines))
+
+    def build_solution_plan(
+        self,
+        parsed_task: ParsedTask,
+        retrieval: RetrievalResult,
+        strategy: EditStrategy,
+    ) -> str:
+        """Build a deterministic AST-grounded problem-solving plan before code generation."""
+        slice_paths = [sl.path for sl in retrieval.slices]
+        targets = parsed_task.spec.target_files or slice_paths[:2]
+        neighbor_paths: list[str] = []
+        for fp in targets[:3]:
+            for edge in self.store.get_neighbors(fp):
+                nb = str(edge["dst_file"]) if edge["src_file"] == fp else str(edge["src_file"])
+                if nb not in targets and nb not in neighbor_paths:
+                    neighbor_paths.append(nb)
+
+        matched_syms = [
+            str(sym["name"])
+            for sym in self.store.find_symbols(parsed_task.symbol_hints + parsed_task.keywords)[:3]
+        ]
+        return (
+            f"SOLUTION PLAN ({strategy.value}): targets={targets or ['infer']}; "
+            f"symbols={matched_syms or ['module']}; deps={neighbor_paths[:3] or ['none']} -> gate+tests."
+        )
+
+    def expand_retrieval(
+        self,
+        current: RetrievalResult,
+        extra_paths: list[str] | None = None,
+        extra_keywords: list[str] | None = None,
+        additional_budget: int = 800,
+    ) -> RetrievalResult:
+        """Expand an existing RetrievalResult with missing files, graph neighbors, or symbol hits."""
+        existing = {sl.path for sl in current.slices}
+        candidates: list[tuple[str, float, str]] = []
+        seen_cand: set[str] = set()
+
+        def _queue(fp: str, score: float, reason: str) -> None:
+            norm = fp.strip().replace("\\", "/")
+            if norm and norm not in existing and norm not in seen_cand:
+                seen_cand.add(norm)
+                candidates.append((norm, score, reason))
+
+        for fp in extra_paths or []:
+            _queue(fp, 5.0, "requested_or_traceback")
+        if extra_keywords:
+            for sym in self.store.find_symbols(extra_keywords):
+                _queue(str(sym["file_path"]), 3.0, f"expanded_sym:{sym['qualname']}")
+            for hit in self.store.search_fts(extra_keywords, limit=6):
+                _queue(str(hit["path"]), 1.8, "expanded_fts")
+        for sl in current.slices[:4]:
+            for edge in self.store.get_neighbors(sl.path):
+                nb = str(edge["dst_file"]) if edge["src_file"] == sl.path else str(edge["src_file"])
+                _queue(nb, 1.5, f"expanded_{edge['edge_type']}")
+
+        if not candidates or additional_budget <= 0:
+            return current
+
+        new_slices = list(current.slices)
+        used = 0
+        added_files = 0
+        for fp, score, reason in sorted(candidates, key=lambda it: (-it[1], it[0])):
+            if used >= additional_budget:
+                break
+            lines = self._read_lines(fp)
+            if not lines:
+                continue
+            added_files += 1
+            if len(lines) <= 100:
+                snippet, s_line, e_line = "\n".join(lines), 1, len(lines)
+            else:
+                snippet, s_line, e_line = self._extract_targeted_slice(fp, lines, [])
+            toks = estimate_tokens(snippet)
+            if used + toks > additional_budget and used > 0:
+                continue
+            new_slices.append(
+                RetrievedSlice(
+                    path=fp,
+                    content=snippet,
+                    start_line=s_line,
+                    end_line=e_line,
+                    relevance=round(score, 3),
+                    reason=reason,
+                    tokens=toks,
+                )
+            )
+            used += toks
+
+        if added_files == 0:
+            return current
+
+        return RetrievalResult(
+            strategy=f"{current.strategy}+expanded",
+            slices=new_slices,
+            total_tokens=sum(s.tokens for s in new_slices),
+            files_inspected=current.files_inspected + added_files,
+            elapsed_ms=current.elapsed_ms,
+            dependency_depth=max(current.dependency_depth, 2),
+        )
