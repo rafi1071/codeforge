@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
@@ -121,6 +122,7 @@ def run_four_way_ablation(
     active_registry = registry or build_calibrated_simulation_registry(all_tasks)
 
     results_by_profile: dict[str, list] = {}
+    collected_trajs: list[Path] = []
     with tempfile.TemporaryDirectory(prefix="codeforge_ablation_") as tmp:
         tmp_path = Path(tmp)
         for label, cfg_template in _ablation_profiles(tmp_path, tmp_path / "state"):
@@ -131,9 +133,10 @@ def run_four_way_ablation(
                     continue
                 repo_dir = tmp_path / f"{label}_{sub_name}_repo"
                 bench_obj.create_workspace(repo_dir)
+                state_sub = tmp_path / f"{label}_{sub_name}_state"
                 cfg = CodeforgeConfig(
                     workspace_root=repo_dir,
-                    state_dir=tmp_path / f"{label}_{sub_name}_state",
+                    state_dir=state_sub,
                     context_strategy=cfg_template.context_strategy,
                     routing_policy=cfg_template.routing_policy,
                     max_context_tokens=cfg_template.max_context_tokens,
@@ -148,6 +151,17 @@ def run_four_way_ablation(
                 with Orchestrator(cfg, registry=active_registry) as orch:
                     for bt in filtered:
                         results_by_profile[label].append(orch.solve(bt.spec, apply_to_workspace=False))
+                traj_file = state_sub / "trajectories.jsonl"
+                if traj_file.exists():
+                    collected_trajs.append(traj_file)
+
+        if output_dir is not None:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            merged_traj = output_dir / "trajectories.jsonl"
+            with merged_traj.open("w", encoding="utf-8") as dst:
+                for src_traj in collected_trajs:
+                    with src_traj.open("r", encoding="utf-8") as src:
+                        shutil.copyfileobj(src, dst)
 
     summaries: list[BenchmarkSummary] = [
         summarize_task_results(label, res_list) for label, res_list in results_by_profile.items()

@@ -26,8 +26,9 @@ def build_initial_prompt(
     parsed: ParsedTask,
     retrieval: RetrievalResult,
     procedural_hints: list[ProceduralStrategy] | None = None,
+    repo_map: str = "",
 ) -> str:
-    """Construct compact initial prompt grounded in structural repository slices."""
+    """Construct compact initial prompt grounded in structural repository slices and repo map."""
     parts = [f"TASK ({parsed.intent}): {parsed.spec.description}"]
     if parsed.spec.acceptance_criteria:
         parts.append("ACCEPTANCE CRITERIA:\n- " + "\n- ".join(parsed.spec.acceptance_criteria))
@@ -39,6 +40,8 @@ def build_initial_prompt(
             for h in procedural_hints
         )
         parts.append(f"VERIFIED PRIOR STRATEGIES:\n{hints}")
+    if repo_map:
+        parts.append(repo_map)
 
     parts.append(
         f"RETRIEVED CONTEXT ({retrieval.strategy}, {retrieval.total_tokens} est tokens):\n"

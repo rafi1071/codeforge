@@ -1,0 +1,161 @@
+"""Tests for RepoMap, DockerSandbox command hardening, frontier tree search, OSS loader, and Stage-5 GRPO dataset/reward."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from codeforge.config import DEFAULT_TIERS, CodeforgeConfig
+from codeforge.core.orchestrator import Orchestrator
+from codeforge.core.state import StrategyTier, TaskSpec
+from codeforge.evaluation.oss_benchmark import evaluate_oss_tasks, load_oss_tasks_jsonl
+from codeforge.execution.docker_sandbox import DockerSandbox, select_sandbox_backend
+from codeforge.learning.dataset_builder import export_training_datasets, score_completion_reward
+from codeforge.models.adapters import ScriptedModelAdapter, TieredModelRegistry
+from codeforge.models.base import ModelRequest
+from codeforge.repository.repo_map import RepoMapBuilder
+from codeforge.repository.store import RepositoryGraphStore
+
+
+class TestStage5AndInfra(unittest.TestCase):
+    def test_repo_map_ranks_by_dependency_centrality(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            (root / "core.py").write_text("def core_fn(x: int) -> int:\n    return x\n", encoding="utf-8")
+            (root / "svc_a.py").write_text("from core import core_fn\ndef a(): return core_fn(1)\n", encoding="utf-8")
+            (root / "svc_b.py").write_text("from core import core_fn\ndef b(): return core_fn(2)\n", encoding="utf-8")
+            (root / "leaf.py").write_text("def z(): return 0\n", encoding="utf-8")
+
+            with RepositoryGraphStore(Path(tmp) / "g.db") as store:
+                store.index_workspace(root)
+                rmap = RepoMapBuilder(store).build(max_tokens=300)
+                self.assertIn("core.py", rmap)
+                self.assertLess(rmap.index("core.py"), rmap.index("leaf.py"))
+
+    def test_docker_sandbox_command_and_fallback(self) -> None:
+        dkr = DockerSandbox(image="python:3.11-slim")
+        cmd = dkr.build_docker_command(Path("."), [sys.executable, "-m", "pytest", "-q"])
+        self.assertIn("--network=none", cmd)
+        self.assertIn("--memory=512m", cmd)
+        self.assertEqual(cmd[-4:], ["python3", "-m", "pytest", "-q"])
+        # On hosts without Docker daemon, select_sandbox_backend safely returns SubprocessSandbox
+        sbx = select_sandbox_backend(prefer_docker=False)
+        self.assertEqual(type(sbx).__name__, "SubprocessSandbox")
+
+    def test_frontier_tree_search_uses_second_branch_when_first_exhausted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "tests").mkdir(parents=True)
+            (root / "fn.py").write_text("def val(x: int) -> int:\n    return 0\n", encoding="utf-8")
+            (root / "tests" / "test_fn.py").write_text(
+                "import unittest\nfrom fn import val\nclass T(unittest.TestCase):\n"
+                "    def test_v(self):\n"
+                "        self.assertEqual(val(2), 4)\n"
+                "        self.assertEqual(val(3), 9)\n",
+                encoding="utf-8",
+            )
+
+            def beam_responder(req: ModelRequest) -> str:
+                if req.attempt == 0:
+                    sample_idx = req.metadata.get("sample_idx", 0)
+                    if sample_idx == 0:
+                        # Passes 1/2 assertions (val(2)==4) -> initially top branch
+                        return json.dumps({"edits": [{"path": "fn.py", "new_content": "def val(x: int) -> int:\n    return x * 2\n"}]})
+                    # Sample 1 fails both assertions initially
+                    return json.dumps({"edits": [{"path": "fn.py", "new_content": "def val(x: int) -> int:\n    return x + 1\n"}]})
+                if "return x * 2" in req.user_prompt:
+                    # Repairing branch 0 keeps failing -> forces frontier to try branch 1
+                    return json.dumps({"edits": [{"path": "fn.py", "new_content": "def val(x: int) -> int:\n    return x * 2 + 0\n"}]})
+                # Repairing branch 1 succeeds
+                return json.dumps({"edits": [{"path": "fn.py", "new_content": "def val(x: int) -> int:\n    return x * x\n"}]})
+
+            reg = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], beam_responder)
+            })
+            cfg = CodeforgeConfig(
+                workspace_root=root,
+                routing_policy="always_small",
+                beam_width=2,
+                max_repair_iterations=3,
+                enable_adversarial_tests=False,
+            )
+            with Orchestrator(cfg, registry=reg) as orch:
+                res = orch.solve(
+                    TaskSpec(task_id="tree", description="Fix val in fn.py", target_files=["fn.py"], test_command=[sys.executable, "-m", "unittest", "tests/test_fn.py"])
+                )
+            self.assertTrue(res.success)
+            self.assertEqual(res.iterations, 4)
+
+    def test_oss_jsonl_loader_and_stage5_dataset_reward(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            oss_repo = tmp_path / "oss_repo"
+            (oss_repo / "tests").mkdir(parents=True)
+            (oss_repo / "mathlib.py").write_text("def double(n: int) -> int:\n    return n\n", encoding="utf-8")
+            (oss_repo / "tests" / "test_mathlib.py").write_text(
+                "import unittest\nfrom mathlib import double\nclass T(unittest.TestCase):\n"
+                "    def test_d(self): self.assertEqual(double(5), 10)\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "init", "-q"], cwd=str(oss_repo), check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(oss_repo), check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(oss_repo), check=True)
+            subprocess.run(["git", "add", "."], cwd=str(oss_repo), check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(oss_repo), check=True)
+
+            jsonl = tmp_path / "oss_tasks.jsonl"
+            jsonl.write_text(
+                json.dumps({
+                    "instance_id": "oss-1",
+                    "repo": str(oss_repo),
+                    "base_commit": "HEAD",
+                    "problem_statement": "Fix double in mathlib.py",
+                    "test_command": [sys.executable, "-m", "unittest", "tests/test_mathlib.py"],
+                    "target_files": ["mathlib.py"],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            instances = load_oss_tasks_jsonl(jsonl)
+            self.assertEqual(len(instances), 1)
+
+            good_json = json.dumps({"reasoning": "multiply by 2", "edits": [{"path": "mathlib.py", "new_content": "def double(n: int) -> int:\n    return n * 2\n"}]})
+            reg = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], lambda _r: good_json)
+            })
+            summary, _ = evaluate_oss_tasks(instances, reg, routing_policy="always_small")
+            self.assertEqual(summary.tasks_passed, 1)
+
+            # Verify dense Stage-5 GRPO reward scoring
+            self.assertEqual(score_completion_reward("not valid patch", oss_repo, use_sandbox=False), -1.0)
+            bad_syntax = json.dumps({"edits": [{"path": "mathlib.py", "new_content": "def double(:\n"}]})
+            self.assertEqual(score_completion_reward(bad_syntax, oss_repo, use_sandbox=False), -0.3)
+            full_reward = score_completion_reward(
+                good_json,
+                oss_repo,
+                test_command=[sys.executable, "-m", "unittest", "tests/test_mathlib.py"],
+                use_sandbox=True,
+            )
+            self.assertEqual(full_reward, 2.0)
+
+            # Verify Stage-5 SFT & GRPO dataset exporter + deduplication
+            traj = tmp_path / "trajectories.jsonl"
+            rec = {
+                "task_id": "oss-1",
+                "success": True,
+                "strategy_used": "small_model",
+                "prompt": "Fix double",
+                "verified_edits": [{"path": "mathlib.py", "new_content": "def double(n: int) -> int:\n    return n * 2\n", "rationale": "fix"}],
+                "candidate_traces": [{"exec_passed": True, "reasoning_trace": "multiply by 2"}],
+            }
+            traj.write_text(json.dumps(rec) + "\n" + json.dumps(rec) + "\n", encoding="utf-8")
+            ds_sum = export_training_datasets(traj, tmp_path / "datasets")
+            self.assertEqual(ds_sum.raw_records, 2)
+            self.assertEqual(ds_sum.deduped_sft_examples, 1)
+            self.assertEqual(ds_sum.grpo_prompts, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

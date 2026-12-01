@@ -15,6 +15,7 @@ from codeforge.core.task_parser import TaskParser
 from codeforge.evaluation.ablation import run_four_way_ablation
 from codeforge.evaluation.experiments import run_retrieval_experiment, run_routing_experiment, save_experiment_report
 from codeforge.evaluation.live_benchmark import build_live_registry, run_live_routing_benchmark
+from codeforge.learning.dataset_builder import export_training_datasets
 from codeforge.server import serve_http
 from codeforge.models.adapters import (
     GeminiAPIAdapter,
@@ -78,6 +79,10 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--model", default="qwen2.5-coder:1.5b")
     p_srv.add_argument("--base-url", default="")
 
+    p_ds = sub.add_parser("export-dataset", help="Convert trajectories.jsonl into SFT & GRPO training datasets")
+    p_ds.add_argument("--in", dest="input_jsonl", default=".codeforge/trajectories.jsonl")
+    p_ds.add_argument("--out", default="research/results_live/datasets")
+
     p_live = sub.add_parser("exp-live", help="Run CEE-Mini with live cloud GPU or API model tiers")
     p_live.add_argument("--provider", required=True, choices=["transformers", "ollama", "openai_compat", "gemini"])
     p_live.add_argument("--small-model", default="Qwen/Qwen2.5-Coder-1.5B-Instruct", help="Small tier model ID")
@@ -111,6 +116,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_exp_ablation(args)
     if args.command == "serve":
         return _cmd_serve(args)
+    if args.command == "export-dataset":
+        summary = export_training_datasets(Path(args.input_jsonl), Path(args.out))
+        print(json.dumps(vars(summary), indent=2))
+        return 0
     if args.command == "exp-live":
         return _cmd_exp_live(args)
     if args.command == "exp-report":

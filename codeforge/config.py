@@ -120,6 +120,8 @@ class CodeforgeConfig:
     routing_policy: str = "adaptive_bandit"     # "always_strong" | "always_small" | "rule" | "adaptive_bandit"
     enable_static_gate: bool = True
     allow_escalation: bool = True
+    prefer_docker_sandbox: bool = False
+    include_repo_map: bool = True
     enable_adversarial_tests: bool = True
     enable_memory: bool = True
     log_trajectories: bool = True

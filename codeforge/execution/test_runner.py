@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 from codeforge.core.state import ExecutionOutcome, FileEdit
+from codeforge.execution.docker_sandbox import select_sandbox_backend
 from codeforge.execution.failure_taxonomy import classify_failure, extract_localized_error
-from codeforge.execution.sandbox import SubprocessSandbox
 
 _UNITTEST_RAN_RE = re.compile(r"Ran\s+(\d+)\s+tests?\s+in")
 _UNITTEST_FAIL_RE = re.compile(r"failures=(\d+)")
@@ -23,8 +23,8 @@ _PYTEST_FAILED_RE = re.compile(r"(\d+)\s+(?:failed|error|errors)")
 class TestRunner:
     """Executes project tests in a sandbox and parses structured verification metrics."""
 
-    def __init__(self, timeout_seconds: float = 15.0) -> None:
-        self.sandbox = SubprocessSandbox(timeout_seconds=timeout_seconds)
+    def __init__(self, timeout_seconds: float = 15.0, prefer_docker: bool = False) -> None:
+        self.sandbox = select_sandbox_backend(prefer_docker=prefer_docker, timeout_seconds=timeout_seconds)
         self.has_pytest = shutil.which("pytest") is not None
 
     def default_test_command(self, workspace_root: Path) -> list[str]:

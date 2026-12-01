@@ -29,6 +29,7 @@ from codeforge.learning.trajectory_logger import TrajectoryLogger
 from codeforge.models.adapters import TieredModelRegistry
 from codeforge.models.base import ModelRequest
 from codeforge.models.prompts import SYSTEM_PROMPT, build_initial_prompt, build_repair_prompt
+from codeforge.repository.repo_map import RepoMapBuilder
 from codeforge.repository.retriever import RetrievalResult, RepositoryRetriever
 from codeforge.repository.store import RepositoryGraphStore
 from codeforge.verification.adversarial import AdversarialProbeGenerator
@@ -49,12 +50,16 @@ class Orchestrator:
         state_dir = config.resolved_state_dir()
 
         self.store = RepositoryGraphStore(state_dir / "repo_graph.db")
+        self.repo_map_builder = RepoMapBuilder(self.store)
         self.retriever = RepositoryRetriever(self.workspace_root, self.store)
         self.task_parser = TaskParser()
         self.feature_extractor = TaskFeatureExtractor()
         self.toolbox = DeterministicToolbox()
         self.static_gate = StaticPruningGate(use_ruff_if_available=False)
-        self.test_runner = TestRunner(timeout_seconds=config.sandbox_timeout_seconds)
+        self.test_runner = TestRunner(
+            timeout_seconds=config.sandbox_timeout_seconds,
+            prefer_docker=config.prefer_docker_sandbox,
+        )
         self.adversarial = AdversarialProbeGenerator(timeout_seconds=min(8.0, config.sandbox_timeout_seconds))
         self.registry = registry or TieredModelRegistry({})
         self.router = router or AdaptiveRouter(
@@ -294,35 +299,52 @@ class Orchestrator:
         peak_rss = 0.0
         last_prompt = ""
 
-        # Iterative beam/repair loop: sample beam_width candidates on attempt 0, then repair best branch
-        best_branch: PatchCandidate | None = None
+        # Active-inference frontier tree search: expand beam_width initial branches, then repair highest-scoring unexpanded branch
+        frontier: list[PatchCandidate] = []
+        expanded_ids: set[str] = set()
         seen_edit_hashes: set[str] = set()
+        repo_map = (
+            self.repo_map_builder.build(max_tokens=320)
+            if (self.config.include_repo_map and self.config.context_strategy == "structural_graph")
+            else ""
+        )
         for iteration in range(self.config.max_repair_iterations):
             mem_hints: list[ProceduralStrategy] = []
             if self.config.enable_memory:
                 last_fail = prior_failures[-1] if prior_failures else None
                 mem_hints = self.memory.retrieve_strategies(parsed.intent, last_fail, limit=3)
 
-            n_samples = self.config.beam_width if (iteration == 0 and best_branch is None) else 1
+            parent_branch: PatchCandidate | None = None
+            if iteration > 0 and frontier:
+                unexpanded = [c for c in sorted(frontier, key=lambda c: c.score, reverse=True) if c.candidate_id not in expanded_ids]
+                parent_branch = unexpanded[0] if unexpanded else max(frontier, key=lambda c: c.score)
+                expanded_ids.add(parent_branch.candidate_id)
+
+            n_samples = self.config.beam_width if (iteration == 0 and parent_branch is None) else 1
             for sample_idx in range(n_samples):
-                if best_branch is None:
-                    prompt = build_initial_prompt(parsed, retrieval, procedural_hints=mem_hints)
+                if parent_branch is None:
+                    prompt = build_initial_prompt(
+                        parsed,
+                        retrieval,
+                        procedural_hints=mem_hints,
+                        repo_map=repo_map,
+                    )
                     feedback_str = ""
                     temp = 0.1 if sample_idx == 0 else min(0.6, 0.2 + 0.15 * sample_idx)
                 else:
                     fail_cat = (
-                        best_branch.execution.failure_category.value
-                        if best_branch.execution
+                        parent_branch.execution.failure_category.value
+                        if parent_branch.execution
                         else FailureCategory.SYNTAX.value
                     )
                     feedback_str = (
-                        best_branch.execution.localized_error
-                        if best_branch.execution and best_branch.execution.localized_error
-                        else "; ".join(best_branch.static_gate.errors if best_branch.static_gate else [])
+                        parent_branch.execution.localized_error
+                        if parent_branch.execution and parent_branch.execution.localized_error
+                        else "; ".join(parent_branch.static_gate.errors if parent_branch.static_gate else [])
                     )
                     prompt = build_repair_prompt(
                         parsed,
-                        best_branch,
+                        parent_branch,
                         failure_category=fail_cat,
                         localized_error=feedback_str,
                         retrieval=retrieval,
@@ -364,7 +386,7 @@ class Orchestrator:
                     input_tokens=resp.input_tokens,
                     output_tokens=resp.output_tokens,
                     model_cost_usd=resp.cost_usd,
-                    parent_id=best_branch.candidate_id if best_branch else None,
+                    parent_id=parent_branch.candidate_id if parent_branch else None,
                     iteration=iteration,
                 )
                 edit_sig = hashlib.sha256(
@@ -393,6 +415,7 @@ class Orchestrator:
                     prior_failures.append(FailureCategory.SYNTAX)
 
                 tier_cands.append(cand)
+                frontier.append(cand)
                 if cand.execution and cand.execution.passed:
                     return cand, tier_cands, {
                         "calls": calls,
@@ -403,9 +426,6 @@ class Orchestrator:
                         "peak_rss_mb": peak_rss,
                         "last_prompt": last_prompt,
                     }
-
-                if best_branch is None or cand.score >= best_branch.score:
-                    best_branch = cand
 
         return None, tier_cands, {
             "calls": calls,
