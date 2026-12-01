@@ -1,3 +1,6 @@
 """CODEFORGE: Coding-native adaptive intelligence architecture."""
 
-__version__ = "0.1.0"
+from codeforge.engine import CodeforgeEngine
+
+__version__ = "0.2.0"
+__all__ = ["CodeforgeEngine", "__version__"]

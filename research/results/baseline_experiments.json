@@ -5,7 +5,7 @@
       "tasks_evaluated": 10,
       "mean_tokens_supplied": 1200.0,
       "mean_files_inspected": 15.0,
-      "mean_retrieval_ms": 3.36,
+      "mean_retrieval_ms": 3.23,
       "target_file_recall": 0.8667,
       "token_reduction_vs_sequential_pct": 0.0
     },
@@ -14,7 +14,7 @@
       "tasks_evaluated": 10,
       "mean_tokens_supplied": 1111.6,
       "mean_files_inspected": 11.3,
-      "mean_retrieval_ms": 5.31,
+      "mean_retrieval_ms": 5.38,
       "target_file_recall": 1.0,
       "token_reduction_vs_sequential_pct": 7.4
     },
@@ -23,9 +23,38 @@
       "tasks_evaluated": 10,
       "mean_tokens_supplied": 524.2,
       "mean_files_inspected": 6.9,
-      "mean_retrieval_ms": 4.76,
+      "mean_retrieval_ms": 4.6,
       "target_file_recall": 1.0,
       "token_reduction_vs_sequential_pct": 56.3
+    }
+  ],
+  "experiment_1_retrieval_pro_43files": [
+    {
+      "strategy": "sequential",
+      "tasks_evaluated": 10,
+      "mean_tokens_supplied": 1191.0,
+      "mean_files_inspected": 43.0,
+      "mean_retrieval_ms": 1.48,
+      "target_file_recall": 0.0,
+      "token_reduction_vs_sequential_pct": 0.0
+    },
+    {
+      "strategy": "keyword",
+      "tasks_evaluated": 10,
+      "mean_tokens_supplied": 1154.9,
+      "mean_files_inspected": 8.7,
+      "mean_retrieval_ms": 5.76,
+      "target_file_recall": 1.0,
+      "token_reduction_vs_sequential_pct": 3.0
+    },
+    {
+      "strategy": "structural_graph",
+      "tasks_evaluated": 10,
+      "mean_tokens_supplied": 495.1,
+      "mean_files_inspected": 5.4,
+      "mean_retrieval_ms": 4.12,
+      "target_file_recall": 1.0,
+      "token_reduction_vs_sequential_pct": 58.4
     }
   ],
   "experiment_2_routing": {
@@ -36,11 +65,11 @@
         "tasks_total": 10,
         "tasks_passed": 10,
         "success_rate": 1.0,
-        "total_cost_usd": 0.0100533,
-        "cost_per_successful_task": 0.00100533,
-        "median_wall_time_sec": 0.2597,
+        "total_cost_usd": 0.01059086,
+        "cost_per_successful_task": 0.00105909,
+        "median_wall_time_sec": 0.3328,
         "mean_model_calls": 1.0,
-        "mean_input_tokens": 766.9,
+        "mean_input_tokens": 833.9,
         "mean_output_tokens": 244.1,
         "mean_context_files": 6.9,
         "regression_rate": 0.0
@@ -50,11 +79,11 @@
         "tasks_total": 10,
         "tasks_passed": 8,
         "success_rate": 0.8,
-        "total_cost_usd": 0.00090141,
-        "cost_per_successful_task": 0.00011268,
-        "median_wall_time_sec": 0.3417,
+        "total_cost_usd": 0.0009544,
+        "cost_per_successful_task": 0.0001193,
+        "median_wall_time_sec": 0.3166,
         "mean_model_calls": 1.6,
-        "mean_input_tokens": 996.2,
+        "mean_input_tokens": 1103.4,
         "mean_output_tokens": 385.2,
         "mean_context_files": 6.9,
         "regression_rate": 0.0
@@ -64,11 +93,11 @@
         "tasks_total": 10,
         "tasks_passed": 10,
         "success_rate": 1.0,
-        "total_cost_usd": 0.00170164,
-        "cost_per_successful_task": 0.00017016,
-        "median_wall_time_sec": 0.2625,
+        "total_cost_usd": 0.00180428,
+        "cost_per_successful_task": 0.00018043,
+        "median_wall_time_sec": 0.2798,
         "mean_model_calls": 1.0,
-        "mean_input_tokens": 713.0,
+        "mean_input_tokens": 780.0,
         "mean_output_tokens": 205.8,
         "mean_context_files": 6.9,
         "regression_rate": 0.0
@@ -78,13 +107,78 @@
         "tasks_total": 10,
         "tasks_passed": 10,
         "success_rate": 1.0,
-        "total_cost_usd": 0.00329971,
-        "cost_per_successful_task": 0.00032997,
-        "median_wall_time_sec": 0.2334,
+        "total_cost_usd": 0.003487,
+        "cost_per_successful_task": 0.0003487,
+        "median_wall_time_sec": 0.2514,
         "mean_model_calls": 1.0,
-        "mean_input_tokens": 713.0,
+        "mean_input_tokens": 780.0,
         "mean_output_tokens": 208.0,
         "mean_context_files": 6.9,
+        "regression_rate": 0.0
+      }
+    ]
+  },
+  "experiment_3_four_way_ablation_cee20": {
+    "suite": "cee_20",
+    "mode": "calibrated-simulation-with-real-execution",
+    "tasks_count": 20,
+    "small_model_uplift_percentage_points": 15.0,
+    "hybrid_cost_reduction_vs_raw_strong_pct": 87.5,
+    "summaries": [
+      {
+        "label": "raw_strong_single_pass",
+        "tasks_total": 20,
+        "tasks_passed": 20,
+        "success_rate": 1.0,
+        "total_cost_usd": 0.03946207,
+        "cost_per_successful_task": 0.0019731,
+        "median_wall_time_sec": 0.3691,
+        "mean_model_calls": 1.0,
+        "mean_input_tokens": 1975.8,
+        "mean_output_tokens": 244.4,
+        "mean_context_files": 29.0,
+        "regression_rate": 0.0
+      },
+      {
+        "label": "raw_small_single_pass",
+        "tasks_total": 20,
+        "tasks_passed": 13,
+        "success_rate": 0.65,
+        "total_cost_usd": 0.00248556,
+        "cost_per_successful_task": 0.0001912,
+        "median_wall_time_sec": 0.3721,
+        "mean_model_calls": 1.0,
+        "mean_input_tokens": 1975.8,
+        "mean_output_tokens": 242.4,
+        "mean_context_files": 29.0,
+        "regression_rate": 0.0
+      },
+      {
+        "label": "codeforge_small_engine",
+        "tasks_total": 20,
+        "tasks_passed": 16,
+        "success_rate": 0.8,
+        "total_cost_usd": 0.00211254,
+        "cost_per_successful_task": 0.00013203,
+        "median_wall_time_sec": 0.3869,
+        "mean_model_calls": 1.9,
+        "mean_input_tokens": 1207.7,
+        "mean_output_tokens": 438.6,
+        "mean_context_files": 6.15,
+        "regression_rate": 0.0
+      },
+      {
+        "label": "codeforge_hybrid_router",
+        "tasks_total": 20,
+        "tasks_passed": 20,
+        "success_rate": 1.0,
+        "total_cost_usd": 0.00493185,
+        "cost_per_successful_task": 0.00024659,
+        "median_wall_time_sec": 0.3977,
+        "mean_model_calls": 1.25,
+        "mean_input_tokens": 884.6,
+        "mean_output_tokens": 272.5,
+        "mean_context_files": 6.15,
         "regression_rate": 0.0
       }
     ]

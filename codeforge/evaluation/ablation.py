@@ -1,0 +1,203 @@
+"""Four-way thesis ablation comparing Raw Strong, Raw Small, CODEFORGE Small, and CODEFORGE Hybrid."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+from codeforge.config import CodeforgeConfig
+from codeforge.core.orchestrator import Orchestrator
+from codeforge.evaluation.benchmark_suite import (
+    BenchmarkTask,
+    CEEMiniBenchmark,
+    build_calibrated_simulation_registry,
+)
+from codeforge.evaluation.cee_pro import CEEProBenchmark
+from codeforge.evaluation.metrics import BenchmarkSummary, summarize_task_results
+from codeforge.models.adapters import TieredModelRegistry
+
+
+def _ablation_profiles(
+    repo_dir: Path, state_dir: Path
+) -> list[tuple[str, CodeforgeConfig]]:
+    """Define the exact 4 controlled configurations to test the CODEFORGE thesis."""
+    return [
+        (
+            "raw_strong_single_pass",
+            CodeforgeConfig(
+                workspace_root=repo_dir,
+                state_dir=state_dir / "raw_strong",
+                context_strategy="sequential",
+                routing_policy="always_strong",
+                max_context_tokens=1600,
+                max_repair_iterations=1,
+                beam_width=1,
+                enable_static_gate=False,
+                allow_escalation=False,
+                enable_adversarial_tests=False,
+                enable_memory=False,
+                log_trajectories=False,
+            ),
+        ),
+        (
+            "raw_small_single_pass",
+            CodeforgeConfig(
+                workspace_root=repo_dir,
+                state_dir=state_dir / "raw_small",
+                context_strategy="sequential",
+                routing_policy="always_small",
+                max_context_tokens=1600,
+                max_repair_iterations=1,
+                beam_width=1,
+                enable_static_gate=False,
+                allow_escalation=False,
+                enable_adversarial_tests=False,
+                enable_memory=False,
+                log_trajectories=False,
+            ),
+        ),
+        (
+            "codeforge_small_engine",
+            CodeforgeConfig(
+                workspace_root=repo_dir,
+                state_dir=state_dir / "cf_small",
+                context_strategy="structural_graph",
+                routing_policy="always_small",
+                max_context_tokens=1600,
+                max_repair_iterations=3,
+                beam_width=2,
+                enable_static_gate=True,
+                allow_escalation=False,
+                enable_adversarial_tests=False,
+                enable_memory=True,
+                log_trajectories=True,
+            ),
+        ),
+        (
+            "codeforge_hybrid_router",
+            CodeforgeConfig(
+                workspace_root=repo_dir,
+                state_dir=state_dir / "cf_hybrid",
+                context_strategy="structural_graph",
+                routing_policy="rule",
+                max_context_tokens=1600,
+                max_repair_iterations=3,
+                beam_width=2,
+                enable_static_gate=True,
+                allow_escalation=True,
+                enable_adversarial_tests=False,
+                enable_memory=True,
+                log_trajectories=True,
+            ),
+        ),
+    ]
+
+
+def run_four_way_ablation(
+    suite: str = "cee_20",
+    registry: TieredModelRegistry | None = None,
+    output_dir: Path | None = None,
+    task_limit: int | None = None,
+) -> dict[str, object]:
+    """Run controlled 4-way ablation across CEE-Mini (10), CEE-Pro (10), or CEE-20 (20)."""
+    suites: list[tuple[str, object, list[BenchmarkTask]]] = []
+    if suite in ("cee_mini", "cee_20"):
+        b_mini = CEEMiniBenchmark()
+        suites.append(("mini", b_mini, b_mini.tasks()))
+    if suite in ("cee_pro", "cee_20"):
+        b_pro = CEEProBenchmark()
+        suites.append(("pro", b_pro, b_pro.tasks()))
+    if not suites:
+        raise ValueError(f"Unknown benchmark suite: {suite!r}")
+
+    all_tasks = [t for _, _, tlist in suites for t in tlist]
+    if task_limit:
+        all_tasks = all_tasks[:task_limit]
+    allowed_ids = {t.spec.task_id for t in all_tasks}
+
+    mode = "live-model-execution" if registry is not None else "calibrated-simulation-with-real-execution"
+    active_registry = registry or build_calibrated_simulation_registry(all_tasks)
+
+    results_by_profile: dict[str, list] = {}
+    with tempfile.TemporaryDirectory(prefix="codeforge_ablation_") as tmp:
+        tmp_path = Path(tmp)
+        for label, cfg_template in _ablation_profiles(tmp_path, tmp_path / "state"):
+            results_by_profile[label] = []
+            for sub_name, bench_obj, sub_tasks in suites:
+                filtered = [t for t in sub_tasks if t.spec.task_id in allowed_ids]
+                if not filtered:
+                    continue
+                repo_dir = tmp_path / f"{label}_{sub_name}_repo"
+                bench_obj.create_workspace(repo_dir)
+                cfg = CodeforgeConfig(
+                    workspace_root=repo_dir,
+                    state_dir=tmp_path / f"{label}_{sub_name}_state",
+                    context_strategy=cfg_template.context_strategy,
+                    routing_policy=cfg_template.routing_policy,
+                    max_context_tokens=cfg_template.max_context_tokens,
+                    max_repair_iterations=cfg_template.max_repair_iterations,
+                    beam_width=cfg_template.beam_width,
+                    enable_static_gate=cfg_template.enable_static_gate,
+                    allow_escalation=cfg_template.allow_escalation,
+                    enable_adversarial_tests=cfg_template.enable_adversarial_tests,
+                    enable_memory=cfg_template.enable_memory,
+                    log_trajectories=cfg_template.log_trajectories,
+                )
+                with Orchestrator(cfg, registry=active_registry) as orch:
+                    for bt in filtered:
+                        results_by_profile[label].append(orch.solve(bt.spec, apply_to_workspace=False))
+
+    summaries: list[BenchmarkSummary] = [
+        summarize_task_results(label, res_list) for label, res_list in results_by_profile.items()
+    ]
+    by_label = {s.label: s for s in summaries}
+    strong_c = by_label["raw_strong_single_pass"].cost_per_successful_task
+    hybrid_c = by_label["codeforge_hybrid_router"].cost_per_successful_task
+    cost_reduction_pct = (
+        round((1.0 - (hybrid_c / strong_c)) * 100.0, 1)
+        if strong_c and hybrid_c is not None
+        else None
+    )
+    small_uplift_pp = round(
+        (by_label["codeforge_small_engine"].success_rate - by_label["raw_small_single_pass"].success_rate) * 100.0,
+        1,
+    )
+
+    payload: dict[str, object] = {
+        "suite": suite,
+        "mode": mode,
+        "tasks_count": len(all_tasks),
+        "small_model_uplift_percentage_points": small_uplift_pp,
+        "hybrid_cost_reduction_vs_raw_strong_pct": cost_reduction_pct,
+        "summaries": [asdict(s) for s in summaries],
+    }
+
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "four_way_ablation.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        (output_dir / "four_way_ablation.md").write_text(_format_ablation_md(payload), encoding="utf-8")
+
+    return payload
+
+
+def _format_ablation_md(payload: dict[str, object]) -> str:
+    lines = [
+        f"# CODEFORGE 4-Way Thesis Ablation (`{payload['suite']}`)",
+        "",
+        f"> Mode: `{payload['mode']}` · Tasks: `{payload['tasks_count']}`",
+        f"> Small-model accuracy uplift (`codeforge_small_engine` vs `raw_small_single_pass`): **+{payload['small_model_uplift_percentage_points']} pp**",
+        f"> Cost/Success reduction (`codeforge_hybrid_router` vs `raw_strong_single_pass`): **{payload['hybrid_cost_reduction_vs_raw_strong_pct']}%**",
+        "",
+        "| Configuration | Passed | Success Rate | Cost / Success ($C_{task}$) | Mean Calls | Mean In Tokens | Mean Context Files |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for row in payload["summaries"]:  # type: ignore[index]
+        c_task = f"${row['cost_per_successful_task']:.6f}" if row["cost_per_successful_task"] is not None else "N/A"
+        lines.append(
+            f"| `{row['label']}` | {row['tasks_passed']}/{row['tasks_total']} | "
+            f"{row['success_rate']:.0%} | {c_task} | {row['mean_model_calls']} | "
+            f"{row['mean_input_tokens']} | {row['mean_context_files']} |"
+        )
+    return "\n".join(lines) + "\n"

@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from codeforge.config import ModelTierConfig
 from codeforge.core.state import StrategyTier
+from codeforge.execution.patcher import extract_reasoning_text
 from codeforge.models.base import ModelAdapter, ModelRequest, ModelResponse
 from codeforge.repository.retriever import estimate_tokens
 
@@ -23,17 +24,7 @@ def _compute_token_cost(cfg: ModelTierConfig, in_tok: int, out_tok: int) -> floa
 
 
 def _extract_reasoning(raw: str) -> str:
-    try:
-        text = raw.strip()
-        if text.startswith("```"):
-            lines = text.splitlines()
-            text = "\n".join(lines[1:-1]) if len(lines) >= 2 else text
-        data = json.loads(text)
-        if isinstance(data, dict) and "reasoning" in data:
-            return str(data["reasoning"])
-    except Exception:
-        pass
-    return ""
+    return extract_reasoning_text(raw)
 
 
 class OpenAICompatibleAdapter(ModelAdapter):

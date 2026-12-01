@@ -671,14 +671,28 @@ def _make_broken_variant(edits: dict[str, str], syntax_bug: bool) -> dict[str, s
     out: dict[str, str] = {}
     for path, content in edits.items():
         if syntax_bug:
-            out[path] = content.replace("def build_select_query(", "def build_select_query(", 1) + "\n    invalid syntax here ???\n"
-        else:
-            # Introduce a plausible logic bug (avoid matching docstring prose by matching statement call)
-            out[path] = content.replace("raise ValueError(", "return None  # missed validation; raise ValueError(", 1)
-            if out[path] == content:
-                out[path] = content.replace("snapshot = dict(store.stock)", "snapshot = store.stock  # shallow alias bug", 1)
-            if out[path] == content:
-                out[path] = content.replace("if t > cutoff", "if t >= cutoff", 1)
-            if out[path] == content:
-                out[path] = content.replace("        self._data.move_to_end(key)\n        return self._data[key]", "        return self._data[key]", 1)
+            out[path] = content + "\n    invalid syntax here ???\n"
+            continue
+
+        mutated = content.replace("raise ValueError(", "return None  # missed validation; raise ValueError(", 1)
+        if mutated == content:
+            mutated = content.replace("snapshot = dict(store.stock)", "snapshot = store.stock  # shallow alias bug", 1)
+        if mutated == content:
+            mutated = content.replace("if t > cutoff", "if t >= cutoff", 1)
+        if mutated == content:
+            mutated = content.replace("        self._data.move_to_end(key)\n        return self._data[key]", "        return self._data[key]", 1)
+        if mutated == content:
+            mutated = content.replace("if self.state == \"open\":\n            if self._opened_at is not None", "if False:\n            if self._opened_at is not None", 1)
+        if mutated == content:
+            mutated = content.replace("elapsed = max(0.0, now_ts - self._last_ts)", "elapsed = now_ts - self._last_ts", 1)
+        if mutated == content:
+            mutated = content.replace("if not isinstance(role, str):", "if False:", 1)
+        if mutated == content:
+            mutated = content.replace("prefix = pattern[:-1]", "prefix = pattern[:-2]", 1)
+        if mutated == content:
+            mutated = content.replace("return None", "return []", 1)
+        if mutated == content:
+            # Generic fallback: inject a failing return on the first function body
+            mutated = content.replace("return ", "return None  # simulated logic error; ", 1)
+        out[path] = mutated
     return out

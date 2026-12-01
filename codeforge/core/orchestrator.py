@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from pathlib import Path
 
@@ -88,7 +89,7 @@ class Orchestrator:
         test_cmd = spec.test_command or self.test_runner.default_test_command(self.workspace_root)
         baseline_failures = self.test_runner.capture_baseline_failures(self.workspace_root, test_cmd)
 
-        routing = self.router.route(features, allow_escalation=True)
+        routing = self.router.route(features, allow_escalation=self.config.allow_escalation)
         candidates: list[PatchCandidate] = []
         prior_failures_seen: list[FailureCategory] = []
 
@@ -295,6 +296,7 @@ class Orchestrator:
 
         # Iterative beam/repair loop: sample beam_width candidates on attempt 0, then repair best branch
         best_branch: PatchCandidate | None = None
+        seen_edit_hashes: set[str] = set()
         for iteration in range(self.config.max_repair_iterations):
             mem_hints: list[ProceduralStrategy] = []
             if self.config.enable_memory:
@@ -365,7 +367,19 @@ class Orchestrator:
                     parent_id=best_branch.candidate_id if best_branch else None,
                     iteration=iteration,
                 )
-                cand.static_gate = self.static_gate.check(self.workspace_root, edits)
+                edit_sig = hashlib.sha256(
+                    "\0".join(f"{e.path}\0{e.new_content}" for e in edits).encode("utf-8")
+                ).hexdigest()
+                if edits and edit_sig in seen_edit_hashes:
+                    continue
+                seen_edit_hashes.add(edit_sig)
+
+                if self.config.enable_static_gate:
+                    cand.static_gate = self.static_gate.check(self.workspace_root, edits)
+                else:
+                    from codeforge.core.state import StaticGateResult
+
+                    cand.static_gate = StaticGateResult(passed=bool(edits), elapsed_ms=0.0)
 
                 if cand.static_gate.passed:
                     cand.execution = self.test_runner.verify(

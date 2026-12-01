@@ -19,9 +19,22 @@ Run the automated test suite:
 python -m unittest discover -s tests -v
 ```
 
-Run reproducible baseline scientific experiments (`Experiment 1`: Retrieval A/B/C; `Experiment 2`: Adaptive Routing vs Fixed Baselines):
+Run reproducible baseline scientific experiments (`Experiment 1`: Retrieval A/B/C on CEE-Mini & CEE-Pro; `Experiment 2`: Adaptive Routing; `Experiment 3`: 4-Way Thesis Ablation on CEE-20):
 ```powershell
 python research/run_baseline_experiments.py
+```
+
+## Headless Engine SDK & HTTP API
+Use `CodeforgeEngine` directly inside tools, IDE backends, or CI bots:
+```python
+from codeforge import CodeforgeEngine
+
+with CodeforgeEngine("/path/to/repo") as engine:
+    result = engine.solve("Rename compute_tax_amount to calculate_tax_amount")
+```
+Or serve it over HTTP (`/health`, `/v1/index`, `/v1/retrieve`, `/v1/solve`, `/v1/metrics`):
+```powershell
+python -m codeforge.cli serve --path . --port 8765
 ```
 
 ## Run in the Cloud (Zero Local RAM / Storage Needed)

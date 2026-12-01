@@ -118,6 +118,8 @@ class CodeforgeConfig:
     max_context_tokens: int = 4096
     context_strategy: str = "structural_graph"  # "sequential" | "keyword" | "structural_graph"
     routing_policy: str = "adaptive_bandit"     # "always_strong" | "always_small" | "rule" | "adaptive_bandit"
+    enable_static_gate: bool = True
+    allow_escalation: bool = True
     enable_adversarial_tests: bool = True
     enable_memory: bool = True
     log_trajectories: bool = True

@@ -10,10 +10,12 @@ from pathlib import Path
 from codeforge.config import CodeforgeConfig
 from codeforge.core.orchestrator import Orchestrator
 from codeforge.core.task_parser import TaskParser
+from codeforge.evaluation.ablation import run_four_way_ablation
 from codeforge.evaluation.benchmark_suite import (
     CEEMiniBenchmark,
     build_calibrated_simulation_registry,
 )
+from codeforge.evaluation.cee_pro import CEEProBenchmark
 from codeforge.evaluation.metrics import BenchmarkSummary, summarize_task_results
 from codeforge.repository.retriever import RepositoryRetriever
 from codeforge.repository.store import RepositoryGraphStore
@@ -32,9 +34,11 @@ class RetrievalStrategyMetrics:
     token_reduction_vs_sequential_pct: float
 
 
-def run_retrieval_experiment(token_budget: int = 1200) -> list[RetrievalStrategyMetrics]:
+def run_retrieval_experiment(
+    token_budget: int = 1200, suite: str = "cee_mini"
+) -> list[RetrievalStrategyMetrics]:
     """Experiment 1: Measure real token savings, files inspected, latency, and recall across A/B/C."""
-    bench = CEEMiniBenchmark()
+    bench = CEEProBenchmark() if suite == "cee_pro" else CEEMiniBenchmark()
     tasks = bench.tasks()
     parser = TaskParser()
 
@@ -123,24 +127,47 @@ def run_routing_experiment() -> dict[str, object]:
 
 
 def save_experiment_report(output_dir: Path) -> Path:
-    """Run Exp 1 & Exp 2 and write both JSON and Markdown research reports."""
+    """Run Exp 1 (CEE-Mini & CEE-Pro), Exp 2 (Routing), and 4-Way Ablation (CEE-20)."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    exp1 = [asdict(m) for m in run_retrieval_experiment()]
+    exp1_mini = [asdict(m) for m in run_retrieval_experiment(token_budget=1200, suite="cee_mini")]
+    exp1_pro = [asdict(m) for m in run_retrieval_experiment(token_budget=1200, suite="cee_pro")]
     exp2 = run_routing_experiment()
+    ablation = run_four_way_ablation(suite="cee_20", output_dir=output_dir)
 
-    payload = {"experiment_1_retrieval": exp1, "experiment_2_routing": exp2}
+    payload = {
+        "experiment_1_retrieval": exp1_mini,
+        "experiment_1_retrieval_pro_43files": exp1_pro,
+        "experiment_2_routing": exp2,
+        "experiment_3_four_way_ablation_cee20": ablation,
+    }
     json_path = output_dir / "baseline_experiments.json"
     json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     md_lines = [
         "# CODEFORGE Baseline Experimental Results",
         "",
-        "## Experiment 1 — Repository Retrieval (Real AST/SQLite/FTS5 Measurements on CEE-Mini)",
+        "## Experiment 1A — Repository Retrieval on CEE-Mini (15 files, Real Measurements)",
         "",
         "| Strategy | Mean Tokens | Token Reduction vs Seq | Mean Files Inspected | Target File Recall | Retrieval ms |",
         "|---|---:|---:|---:|---:|---:|",
     ]
-    for row in exp1:
+    for row in exp1_mini:
+        md_lines.append(
+            f"| `{row['strategy']}` | {row['mean_tokens_supplied']} | "
+            f"{row['token_reduction_vs_sequential_pct']}% | {row['mean_files_inspected']} | "
+            f"{row['target_file_recall']:.2%} | {row['mean_retrieval_ms']} |"
+        )
+
+    md_lines.extend(
+        [
+            "",
+            "## Experiment 1B — Repository Retrieval on CEE-Pro (43 files, Real Measurements)",
+            "",
+            "| Strategy | Mean Tokens | Token Reduction vs Seq | Mean Files Inspected | Target File Recall | Retrieval ms |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for row in exp1_pro:
         md_lines.append(
             f"| `{row['strategy']}` | {row['mean_tokens_supplied']} | "
             f"{row['token_reduction_vs_sequential_pct']}% | {row['mean_files_inspected']} | "
@@ -164,6 +191,26 @@ def save_experiment_report(output_dir: Path) -> Path:
             f"| `{row['label']}` | {row['tasks_passed']}/{row['tasks_total']} | "
             f"{row['success_rate']:.0%} | {row['total_cost_usd']:.6f} | {c_task} | "
             f"{row['mean_model_calls']} | {row['mean_input_tokens']} | {row['median_wall_time_sec']} |"
+        )
+
+    md_lines.extend(
+        [
+            "",
+            "## Experiment 3 — 4-Way Thesis Ablation on CEE-20 (20 Tasks)",
+            "",
+            f"> Small-model uplift (`codeforge_small_engine` vs `raw_small_single_pass`): **+{ablation['small_model_uplift_percentage_points']} pp**",
+            f"> Cost/Success reduction (`codeforge_hybrid_router` vs `raw_strong_single_pass`): **{ablation['hybrid_cost_reduction_vs_raw_strong_pct']}%**",
+            "",
+            "| Configuration | Passed | Success Rate | Cost / Success ($C_{task}$) | Mean Calls | Mean In Tokens | Mean Context Files |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for row in ablation["summaries"]:  # type: ignore[index]
+        c_task = f"{row['cost_per_successful_task']:.6f}" if row["cost_per_successful_task"] is not None else "N/A"
+        md_lines.append(
+            f"| `{row['label']}` | {row['tasks_passed']}/{row['tasks_total']} | "
+            f"{row['success_rate']:.0%} | {c_task} | {row['mean_model_calls']} | "
+            f"{row['mean_input_tokens']} | {row['mean_context_files']} |"
         )
 
     md_path = output_dir / "baseline_experiments.md"

@@ -12,8 +12,10 @@ from codeforge.config import DEFAULT_TIERS, CodeforgeConfig, HardwareProfile, Mo
 from codeforge.core.orchestrator import Orchestrator
 from codeforge.core.state import StrategyTier, TaskSpec
 from codeforge.core.task_parser import TaskParser
+from codeforge.evaluation.ablation import run_four_way_ablation
 from codeforge.evaluation.experiments import run_retrieval_experiment, run_routing_experiment, save_experiment_report
 from codeforge.evaluation.live_benchmark import build_live_registry, run_live_routing_benchmark
+from codeforge.server import serve_http
 from codeforge.models.adapters import (
     GeminiAPIAdapter,
     OllamaAdapter,
@@ -54,8 +56,27 @@ def main(argv: list[str] | None = None) -> int:
     p_solve.add_argument("--model", default="qwen2.5-coder:1.5b", help="Model ID for live provider")
     p_solve.add_argument("--base-url", default="", help="Base URL for ollama or openai_compat endpoint")
 
-    sub.add_parser("exp-retrieval", help="Run Experiment 1: Sequential vs Keyword vs Structural Graph")
+    p_eret = sub.add_parser("exp-retrieval", help="Run Experiment 1: Sequential vs Keyword vs Structural Graph")
+    p_eret.add_argument("--suite", default="cee_mini", choices=["cee_mini", "cee_pro"])
+
     sub.add_parser("exp-routing", help="Run Experiment 2: Adaptive Routing vs Fixed Baselines (simulation)")
+
+    p_abl = sub.add_parser("exp-ablation", help="Run 4-Way Thesis Ablation (Raw Strong vs Raw Small vs CODEFORGE)")
+    p_abl.add_argument("--suite", default="cee_20", choices=["cee_mini", "cee_pro", "cee_20"])
+    p_abl.add_argument("--provider", default="simulated", choices=["simulated", "transformers", "ollama", "openai_compat", "gemini"])
+    p_abl.add_argument("--small-model", default="Qwen/Qwen2.5-Coder-1.5B-Instruct")
+    p_abl.add_argument("--strong-model", default="Qwen/Qwen2.5-Coder-7B-Instruct")
+    p_abl.add_argument("--base-url", default="")
+    p_abl.add_argument("--limit", type=int, default=0)
+    p_abl.add_argument("--out", default="research/results")
+
+    p_srv = sub.add_parser("serve", help="Start headless CODEFORGE Coding Engine HTTP API server")
+    p_srv.add_argument("--path", default=".", help="Workspace root path")
+    p_srv.add_argument("--host", default="127.0.0.1")
+    p_srv.add_argument("--port", type=int, default=8765)
+    p_srv.add_argument("--provider", default="deterministic", choices=["deterministic", "ollama", "openai_compat", "transformers", "gemini"])
+    p_srv.add_argument("--model", default="qwen2.5-coder:1.5b")
+    p_srv.add_argument("--base-url", default="")
 
     p_live = sub.add_parser("exp-live", help="Run CEE-Mini with live cloud GPU or API model tiers")
     p_live.add_argument("--provider", required=True, choices=["transformers", "ollama", "openai_compat", "gemini"])
@@ -81,11 +102,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "solve":
         return _cmd_solve(args)
     if args.command == "exp-retrieval":
-        print(json.dumps([vars(m) for m in run_retrieval_experiment()], indent=2))
+        print(json.dumps([vars(m) for m in run_retrieval_experiment(suite=args.suite)], indent=2))
         return 0
     if args.command == "exp-routing":
         print(json.dumps(run_routing_experiment(), indent=2))
         return 0
+    if args.command == "exp-ablation":
+        return _cmd_exp_ablation(args)
+    if args.command == "serve":
+        return _cmd_serve(args)
     if args.command == "exp-live":
         return _cmd_exp_live(args)
     if args.command == "exp-report":
@@ -233,6 +258,48 @@ def _cmd_exp_live(args: argparse.Namespace) -> int:
         task_limit=args.limit or None,
     )
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_exp_ablation(args: argparse.Namespace) -> int:
+    registry = None
+    if args.provider != "simulated":
+        registry = build_live_registry(
+            provider=args.provider,
+            small_model=args.small_model,
+            strong_model=args.strong_model,
+            base_url=args.base_url,
+        )
+    report = run_four_way_ablation(
+        suite=args.suite,
+        registry=registry,
+        output_dir=Path(args.out),
+        task_limit=args.limit or None,
+    )
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    adapters = {}
+    if args.provider == "ollama":
+        adapters[StrategyTier.SMALL_MODEL] = OllamaAdapter(
+            ModelTierConfig("small_model", "ollama", args.model, 0.0, 0.0, base_url=args.base_url or "http://127.0.0.1:11434")
+        )
+    elif args.provider == "openai_compat":
+        adapters[StrategyTier.SMALL_MODEL] = OpenAICompatibleAdapter(
+            ModelTierConfig("small_model", "openai_compat", args.model, DEFAULT_TIERS["small_model"].input_cost_per_1m, DEFAULT_TIERS["small_model"].output_cost_per_1m, base_url=args.base_url)
+        )
+    elif args.provider == "transformers":
+        adapters[StrategyTier.SMALL_MODEL] = TransformersGPUAdapter(
+            ModelTierConfig("small_model", "transformers", args.model, 0.0, 0.0)
+        )
+    elif args.provider == "gemini":
+        adapters[StrategyTier.SMALL_MODEL] = GeminiAPIAdapter(
+            ModelTierConfig("small_model", "gemini", args.model, 0.0, 0.0, api_key_env="GEMINI_API_KEY")
+        )
+    print(f"Starting CODEFORGE Engine on http://{args.host}:{args.port} (workspace={Path(args.path).resolve()})")
+    serve_http(Path(args.path), host=args.host, port=args.port, registry=TieredModelRegistry(adapters))
     return 0
 
 
