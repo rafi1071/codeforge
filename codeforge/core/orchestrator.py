@@ -353,18 +353,32 @@ class Orchestrator:
                     temp = 0.2
 
                 last_prompt = prompt
-                resp = adapter.generate(
-                    ModelRequest(
-                        task_id=parsed.spec.task_id,
-                        tier=tier,
-                        system_prompt=SYSTEM_PROMPT,
-                        user_prompt=prompt,
-                        temperature=temp,
-                        attempt=iteration,
-                        feedback=feedback_str,
-                        metadata={"sample_idx": sample_idx},
+                try:
+                    resp = adapter.generate(
+                        ModelRequest(
+                            task_id=parsed.spec.task_id,
+                            tier=tier,
+                            system_prompt=SYSTEM_PROMPT,
+                            user_prompt=prompt,
+                            temperature=temp,
+                            attempt=iteration,
+                            feedback=feedback_str,
+                            metadata={"sample_idx": sample_idx},
+                        )
                     )
-                )
+                except Exception as exc:
+                    # Handle transient API/network failures gracefully without aborting the benchmark
+                    cand = PatchCandidate(
+                        candidate_id=f"{tier.value}-it{iteration}-s{sample_idx}",
+                        tier=tier,
+                        edits=[],
+                        reasoning_trace=f"Model call error: {exc}",
+                        parent_id=parent_branch.candidate_id if parent_branch else None,
+                        iteration=iteration,
+                    )
+                    tier_cands.append(cand)
+                    prior_failures.append(FailureCategory.INTEGRATION)
+                    continue
                 calls += 1
                 in_tok += resp.input_tokens
                 out_tok += resp.output_tokens

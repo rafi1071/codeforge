@@ -13,7 +13,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6"]
-remote = ["httpx>=0.27"]
+remote = ["httpx>=0.27", "google-genai>=1.0"]
 telemetry = ["psutil>=6.0"]
 
 [project.scripts]

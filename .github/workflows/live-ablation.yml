@@ -1,0 +1,83 @@
+name: CODEFORGE Live Model Ablation (Cloud)
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "Live LLM provider"
+        required: true
+        default: "gemini"
+        type: choice
+        options:
+          - gemini
+          - openai_compat
+      small_model:
+        description: "Small / fast model ID"
+        required: true
+        default: "gemini-2.5-flash"
+      strong_model:
+        description: "Strong / flagship model ID"
+        required: true
+        default: "gemini-2.5-pro"
+      base_url:
+        description: "Optional OpenAI-compatible base URL (for openai_compat)"
+        required: false
+        default: "https://openrouter.ai/api/v1"
+      suite:
+        description: "Benchmark suite"
+        required: true
+        default: "cee_mini"
+        type: choice
+        options:
+          - cee_mini
+          - cee_pro
+          - cee_20
+      limit:
+        description: "Optional task limit (0 = full suite)"
+        required: false
+        default: "5"
+
+jobs:
+  live-ablation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout CODEFORGE
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CODEFORGE with remote LLM extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .[dev,remote,telemetry]
+
+      - name: Run 4-Way Live Model Ablation
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CODEFORGE_API_KEY: ${{ secrets.CODEFORGE_API_KEY }}
+        run: |
+          python -m codeforge.cli exp-ablation \
+            --suite "${{ inputs.suite }}" \
+            --provider "${{ inputs.provider }}" \
+            --small-model "${{ inputs.small_model }}" \
+            --strong-model "${{ inputs.strong_model }}" \
+            --base-url "${{ inputs.base_url }}" \
+            --limit "${{ inputs.limit }}" \
+            --out research/results_live
+
+      - name: Export Stage-5 SFT and GRPO datasets
+        run: |
+          if [ -f research/results_live/trajectories.jsonl ]; then
+            python -m codeforge.cli export-dataset \
+              --in research/results_live/trajectories.jsonl \
+              --out research/results_live/datasets
+          fi
+
+      - name: Upload live benchmark & trajectory artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeforge-live-ablation-results
+          path: research/results_live/
