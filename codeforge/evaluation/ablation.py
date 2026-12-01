@@ -150,7 +150,14 @@ def run_four_way_ablation(
                 )
                 with Orchestrator(cfg, registry=active_registry) as orch:
                     for bt in filtered:
-                        results_by_profile[label].append(orch.solve(bt.spec, apply_to_workspace=False))
+                        r = orch.solve(bt.spec, apply_to_workspace=False)
+                        results_by_profile[label].append(r)
+                        if registry is not None:
+                            print(
+                                f"[{label}] {bt.spec.task_id}: ok={r.success} "
+                                f"tier={r.strategy_used.value} calls={r.model_calls} ({r.wall_time_sec}s)",
+                                flush=True,
+                            )
                 traj_file = state_sub / "trajectories.jsonl"
                 if traj_file.exists():
                     collected_trajs.append(traj_file)

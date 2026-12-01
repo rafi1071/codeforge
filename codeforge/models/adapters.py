@@ -226,12 +226,13 @@ class TransformersGPUAdapter(ModelAdapter):
         in_tok = int(inputs["input_ids"].shape[1])
 
         t0 = time.perf_counter()
+        pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
         with torch.no_grad():
             do_sample = request.temperature > 0.05
             gen_kwargs: dict[str, Any] = {
-                "max_new_tokens": request.max_tokens,
+                "max_new_tokens": min(request.max_tokens, 768),
                 "do_sample": do_sample,
-                "pad_token_id": tokenizer.eos_token_id,
+                "pad_token_id": pad_id,
             }
             if do_sample:
                 gen_kwargs["temperature"] = request.temperature
