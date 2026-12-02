@@ -4,15 +4,52 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
+import urllib.error
 import urllib.request
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 from codeforge.config import ModelTierConfig
 from codeforge.core.state import StrategyTier
 from codeforge.execution.patcher import extract_reasoning_text
 from codeforge.models.base import ModelAdapter, ModelRequest, ModelResponse
 from codeforge.repository.retriever import estimate_tokens
+
+
+_T = TypeVar("_T")
+_TRANSIENT_MARKERS = ("429", "503", "resource_exhausted", "unavailable", "rate limit", "too many requests", "timed out")
+_RETRY_DELAY_RE = re.compile(r"retryDelay['\":\s]+([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE)
+
+
+def _retry_transient(fn: Callable[[], _T], delays: tuple[float, ...] = (2.0, 5.0, 10.0)) -> _T:
+    """Retry transient rate-limit/5xx API errors while failing immediately on permanent 4xx errors."""
+    for idx, base_wait in enumerate((*delays, None)):
+        try:
+            return fn()
+        except Exception as exc:
+            msg = str(exc)
+            low = msg.lower()
+            is_transient = any(marker in low for marker in _TRANSIENT_MARKERS)
+            if base_wait is None or not is_transient or idx >= len(delays):
+                raise
+            m = _RETRY_DELAY_RE.search(msg)
+            sleep_sec = min(max(float(m.group(1)), base_wait), 30.0) if m else base_wait
+            time.sleep(sleep_sec)
+    raise RuntimeError("Unreachable retry loop exit")
+
+
+def _post_json(req: urllib.request.Request, timeout_sec: float) -> dict[str, Any]:
+    """POST JSON request with HTTP error body extraction and transient retry."""
+    def _send() -> dict[str, Any]:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"HTTP {exc.code} from {req.full_url}: {detail or exc.reason}") from exc
+
+    return _retry_transient(_send)
 
 
 def _compute_token_cost(cfg: ModelTierConfig, in_tok: int, out_tok: int) -> float:
@@ -66,8 +103,7 @@ class OpenAICompatibleAdapter(ModelAdapter):
             method="POST",
         )
         t0 = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        body = _post_json(req, self.timeout_sec)
         latency = round(time.perf_counter() - t0, 4)
 
         content = body["choices"][0]["message"]["content"]
@@ -108,20 +144,27 @@ class GeminiAPIAdapter(ModelAdapter):
     def generate(self, request: ModelRequest) -> ModelResponse:
         client = self._get_client()
         t0 = time.perf_counter()
-        resp = client.models.generate_content(
-            model=self.cfg.model_id,
-            contents=request.user_prompt,
-            config={
-                "system_instruction": request.system_prompt,
-                "temperature": request.temperature,
-                "max_output_tokens": request.max_tokens,
-            },
+        resp = _retry_transient(
+            lambda: client.models.generate_content(
+                model=self.cfg.model_id,
+                contents=request.user_prompt,
+                config={
+                    "system_instruction": request.system_prompt,
+                    "temperature": request.temperature,
+                    "max_output_tokens": max(request.max_tokens, 4096),
+                },
+            )
         )
         latency = round(time.perf_counter() - t0, 4)
-        content = getattr(resp, "text", "") or ""
+        try:
+            content = getattr(resp, "text", "") or ""
+        except Exception:
+            content = ""
         usage = getattr(resp, "usage_metadata", None)
         in_tok = int(getattr(usage, "prompt_token_count", 0) or estimate_tokens(request.user_prompt))
-        out_tok = int(getattr(usage, "candidates_token_count", 0) or estimate_tokens(content))
+        cand_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+        thought_tok = int(getattr(usage, "thoughts_token_count", 0) or 0)
+        out_tok = (cand_tok + thought_tok) or estimate_tokens(content)
         return ModelResponse(
             raw_text=content,
             input_tokens=in_tok,
@@ -158,8 +201,7 @@ class OllamaAdapter(ModelAdapter):
             method="POST",
         )
         t0 = time.perf_counter()
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        body = _post_json(req, self.timeout_sec)
         latency = round(time.perf_counter() - t0, 4)
 
         content = body.get("message", {}).get("content", "")

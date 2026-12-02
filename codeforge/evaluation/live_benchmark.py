@@ -27,6 +27,14 @@ def _infer_tier_pricing(provider: str, model_id: str, base_cfg: ModelTierConfig)
     """Use realistic per-1M token USD pricing for well-known cloud API models."""
     low = model_id.lower()
     if provider in ("gemini", "openai_compat"):
+        if "gemini-3.5-flash-lite" in low:
+            return 0.30, 2.50
+        if "gemini-3.8-flash" in low:
+            return 0.75, 3.75
+        if "gemini-3.6-flash" in low or "gemini-3-flash" in low:
+            return 0.50, 3.00
+        if "gemini-3.1-pro" in low or "gemini-3-pro" in low:
+            return 2.00, 12.00
         if "gemini-2.5-pro" in low:
             return 1.25, 10.00
         if "gemini-2.5-flash" in low or "gemini-2.0-flash" in low:
@@ -159,6 +167,7 @@ def run_live_routing_benchmark(
                     "total_cost_usd": r.total_cost_usd,
                     "wall_time_sec": r.wall_time_sec,
                     "failure_category": r.failure_category.value,
+                    "error_summary": r.error_summary,
                 }
                 for r in results
             ]
@@ -168,9 +177,20 @@ def run_live_routing_benchmark(
                 with combined_traj.open("a", encoding="utf-8") as dst, policy_traj.open("r", encoding="utf-8") as src:
                     shutil.copyfileobj(src, dst)
 
+    first_error = next(
+        (
+            r_err
+            for tasks_list in per_policy_tasks.values()
+            for t in tasks_list
+            for r_err in [t.get("error_summary")]
+            if t.get("model_calls", 0) == 0 and r_err
+        ),
+        "",
+    )
     report = {
         "mode": "live-model-execution",
         "tasks_count": len(tasks),
+        "first_error": first_error or None,
         "summaries": [asdict(s) for s in summaries],
         "per_policy_tasks": per_policy_tasks,
         "trajectories_path": str(combined_traj),

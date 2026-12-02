@@ -265,6 +265,17 @@ def _cmd_solve(args: argparse.Namespace) -> int:
     return 0 if res.success else 1
 
 
+def _verify_live_calls_made(report: dict[str, object]) -> int:
+    """Fail loudly when a live benchmark executes zero successful API/model calls."""
+    summaries = report.get("summaries")
+    if isinstance(summaries, list) and summaries and report.get("tasks_count"):
+        if all(float(s.get("mean_model_calls", 0.0)) == 0.0 for s in summaries if isinstance(s, dict)):
+            detail = report.get("first_error") or "All live configurations recorded 0 model calls."
+            print(f"[error] Live model execution failed across all tasks: {detail}", file=sys.stderr, flush=True)
+            return 1
+    return 0
+
+
 def _cmd_exp_live(args: argparse.Namespace) -> int:
     registry = build_live_registry(
         provider=args.provider,
@@ -280,7 +291,7 @@ def _cmd_exp_live(args: argparse.Namespace) -> int:
         task_limit=args.limit or None,
     )
     print(json.dumps(report, indent=2))
-    return 0
+    return _verify_live_calls_made(report)
 
 
 def _cmd_exp_ablation(args: argparse.Namespace) -> int:
@@ -299,7 +310,7 @@ def _cmd_exp_ablation(args: argparse.Namespace) -> int:
         task_limit=args.limit or None,
     )
     print(json.dumps(report, indent=2))
-    return 0
+    return _verify_live_calls_made(report) if args.provider != "simulated" else 0
 
 
 def _cmd_exp_oss(args: argparse.Namespace) -> int:
@@ -319,7 +330,7 @@ def _cmd_exp_oss(args: argparse.Namespace) -> int:
         prefer_docker_sandbox=bool(args.docker),
     )
     print(json.dumps(report, indent=2))
-    return 0
+    return _verify_live_calls_made(report)
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:

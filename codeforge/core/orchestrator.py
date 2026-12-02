@@ -198,13 +198,19 @@ class Orchestrator:
         total_cost = round(total_model_cost + exec_cost, 8)
 
         strategy_used = best_candidate.tier if best_candidate else routing.initial_tier
+        is_model_call_err = bool(
+            best_candidate
+            and best_candidate.execution is None
+            and best_candidate.static_gate is None
+            and best_candidate.reasoning_trace.startswith("Model call error:")
+        )
         fail_cat = (
             FailureCategory.NONE
             if success
             else (
                 best_candidate.execution.failure_category
                 if best_candidate and best_candidate.execution
-                else FailureCategory.SYNTAX
+                else (FailureCategory.INTEGRATION if is_model_call_err else FailureCategory.SYNTAX)
             )
         )
         err_sum = (
@@ -216,7 +222,11 @@ class Orchestrator:
                 else (
                     "; ".join(best_candidate.static_gate.errors)
                     if best_candidate and best_candidate.static_gate
-                    else "No executable candidate produced."
+                    else (
+                        best_candidate.reasoning_trace
+                        if is_model_call_err
+                        else "No executable candidate produced."
+                    )
                 )
             )
         )

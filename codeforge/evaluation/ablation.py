@@ -96,6 +96,18 @@ def ablation_profiles(
     ]
 
 
+def format_task_progress_line(prefix: str, task_id: str, res: object) -> str:
+    """Render concise live evaluation progress line, surfacing API/model errors when calls == 0."""
+    err_note = ""
+    if not res.success and res.model_calls == 0 and getattr(res, "error_summary", ""):
+        err_clean = str(res.error_summary).replace("\n", " ")[:220]
+        err_note = f" err={err_clean}"
+    return (
+        f"[{prefix}] {task_id}: ok={res.success} "
+        f"tier={res.strategy_used.value} calls={res.model_calls} ({res.wall_time_sec}s){err_note}"
+    )
+
+
 def run_four_way_ablation(
     suite: str = "cee_20",
     registry: TieredModelRegistry | None = None,
@@ -153,11 +165,7 @@ def run_four_way_ablation(
                         r = orch.solve(bt.spec, apply_to_workspace=False)
                         results_by_profile[label].append(r)
                         if registry is not None:
-                            print(
-                                f"[{label}] {bt.spec.task_id}: ok={r.success} "
-                                f"tier={r.strategy_used.value} calls={r.model_calls} ({r.wall_time_sec}s)",
-                                flush=True,
-                            )
+                            print(format_task_progress_line(label, bt.spec.task_id, r), flush=True)
                 traj_file = state_sub / "trajectories.jsonl"
                 if traj_file.exists():
                     collected_trajs.append(traj_file)
@@ -212,12 +220,22 @@ def build_ablation_payload(
         else None
     )
 
+    first_error = next(
+        (
+            r.error_summary
+            for res_list in results_by_profile.values()
+            for r in res_list
+            if not r.success and r.model_calls == 0 and getattr(r, "error_summary", "")
+        ),
+        "",
+    )
     payload: dict[str, object] = {
         "suite": suite,
         "mode": mode,
         "tasks_count": tasks_count,
         "small_model_uplift_percentage_points": small_uplift_pp,
         "hybrid_cost_reduction_vs_raw_strong_pct": cost_reduction_pct,
+        "first_error": first_error or None,
         "summaries": [asdict(s) for s in summaries],
     }
 
@@ -236,10 +254,14 @@ def _format_ablation_md(payload: dict[str, object]) -> str:
         f"> Mode: `{payload['mode']}` · Tasks: `{payload['tasks_count']}`",
         f"> Small-model accuracy uplift (`codeforge_small_engine` vs `raw_small_single_pass`): **+{payload['small_model_uplift_percentage_points']} pp**",
         f"> Cost/Success reduction (`codeforge_hybrid_router` vs `raw_strong_single_pass`): **{payload['hybrid_cost_reduction_vs_raw_strong_pct']}%**",
+    ]
+    if payload.get("first_error"):
+        lines.append(f"> **Model Call Error (`calls=0`):** `{payload['first_error']}`")
+    lines.extend([
         "",
         "| Configuration | Passed | Success Rate | Cost / Success ($C_{task}$) | Mean Calls | Mean In Tokens | Mean Context Files |",
         "|---|---:|---:|---:|---:|---:|---:|",
-    ]
+    ])
     for row in payload["summaries"]:  # type: ignore[index]
         c_task = f"${row['cost_per_successful_task']:.6f}" if row["cost_per_successful_task"] is not None else "N/A"
         lines.append(

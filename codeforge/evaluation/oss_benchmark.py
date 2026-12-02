@@ -11,7 +11,7 @@ from pathlib import Path
 from codeforge.config import CodeforgeConfig
 from codeforge.core.orchestrator import Orchestrator
 from codeforge.core.state import TaskResult, TaskSpec
-from codeforge.evaluation.ablation import ablation_profiles, build_ablation_payload
+from codeforge.evaluation.ablation import ablation_profiles, build_ablation_payload, format_task_progress_line
 from codeforge.evaluation.metrics import BenchmarkSummary, summarize_task_results
 from codeforge.models.adapters import TieredModelRegistry
 
@@ -175,11 +175,7 @@ def run_oss_ablation(
                 with Orchestrator(cfg, registry=registry) as orch:
                     res = orch.solve(spec, apply_to_workspace=False)
                 results_by_profile[label].append(res)
-                print(
-                    f"[oss/{label}] {inst.instance_id}: ok={res.success} "
-                    f"tier={res.strategy_used.value} calls={res.model_calls} ({res.wall_time_sec}s)",
-                    flush=True,
-                )
+                print(format_task_progress_line(f"oss/{label}", inst.instance_id, res), flush=True)
                 traj_file = state_dir / "trajectories.jsonl"
                 if traj_file.exists():
                     collected_trajs.append(traj_file)

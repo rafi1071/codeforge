@@ -14,11 +14,11 @@ on:
       small_model:
         description: "Small / fast model ID"
         required: true
-        default: "gemini-2.5-flash"
+        default: "gemini-3.5-flash-lite"
       strong_model:
         description: "Strong / flagship model ID"
         required: true
-        default: "gemini-2.5-pro"
+        default: "gemini-3.8-flash"
       base_url:
         description: "Optional OpenAI-compatible base URL (for openai_compat)"
         required: false
@@ -87,6 +87,7 @@ jobs:
           fi
 
       - name: Publish Ablation Table to Job Summary
+        if: always()
         run: |
           for md in research/results_live/oss_ablation.md research/results_live/four_way_ablation.md; do
             if [ -f "$md" ]; then
@@ -95,6 +96,7 @@ jobs:
           done
 
       - name: Export Stage-5 SFT and GRPO datasets
+        if: always()
         run: |
           if [ -f research/results_live/trajectories.jsonl ]; then
             python -m codeforge.cli export-dataset \
@@ -103,6 +105,7 @@ jobs:
           fi
 
       - name: Upload live benchmark & trajectory artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: codeforge-live-ablation-results
