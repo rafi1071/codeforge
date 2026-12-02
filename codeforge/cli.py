@@ -266,12 +266,21 @@ def _cmd_solve(args: argparse.Namespace) -> int:
 
 
 def _verify_live_calls_made(report: dict[str, object]) -> int:
-    """Fail loudly when a live benchmark executes zero successful API/model calls."""
+    """Fail loudly when any live benchmark configuration executes zero model calls."""
     summaries = report.get("summaries")
     if isinstance(summaries, list) and summaries and report.get("tasks_count"):
-        if all(float(s.get("mean_model_calls", 0.0)) == 0.0 for s in summaries if isinstance(s, dict)):
-            detail = report.get("first_error") or "All live configurations recorded 0 model calls."
-            print(f"[error] Live model execution failed across all tasks: {detail}", file=sys.stderr, flush=True)
+        zero_cfgs = [
+            str(s.get("label", "?"))
+            for s in summaries
+            if isinstance(s, dict) and float(s.get("mean_model_calls", 0.0)) == 0.0
+        ]
+        if zero_cfgs:
+            detail = report.get("first_error") or "0 model calls recorded."
+            print(
+                f"[error] Live model execution failed for {', '.join(zero_cfgs)}: {detail}",
+                file=sys.stderr,
+                flush=True,
+            )
             return 1
     return 0
 

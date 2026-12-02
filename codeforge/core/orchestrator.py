@@ -550,6 +550,9 @@ class Orchestrator:
                 if req_paths and not edits:
                     active_retrieval = self._maybe_expand_context(active_retrieval, req_paths, resp.raw_text)
                     resp_trace = f"{resp_trace} [expanded context: {', '.join(req_paths)}]".strip()
+                elif not edits and "[parse error:" not in resp_trace:
+                    preview = resp.raw_text.replace("\n", "\\n")[:220]
+                    resp_trace = f"{resp_trace} [unparsed {len(resp.raw_text)}c: {preview}]".strip()
 
                 cand = PatchCandidate(
                     candidate_id=f"{tier.value}-it{iteration}-s{sample_idx}",

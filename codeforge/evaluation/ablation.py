@@ -97,11 +97,16 @@ def ablation_profiles(
 
 
 def format_task_progress_line(prefix: str, task_id: str, res: object) -> str:
-    """Render concise live evaluation progress line, surfacing API/model errors when calls == 0."""
+    """Render concise live evaluation progress line, surfacing API/model errors or unparsed output."""
     err_note = ""
     if not res.success and res.model_calls == 0 and getattr(res, "error_summary", ""):
         err_clean = str(res.error_summary).replace("\n", " ")[:220]
         err_note = f" err={err_clean}"
+    elif not res.success:
+        best = getattr(res, "best_candidate", None)
+        trace = getattr(best, "reasoning_trace", "") if best else ""
+        if best and not getattr(best, "edits", None) and trace:
+            err_note = f" note={trace.replace(chr(10), ' ')[:200]}"
     return (
         f"[{prefix}] {task_id}: ok={res.success} "
         f"tier={res.strategy_used.value} calls={res.model_calls} ({res.wall_time_sec}s){err_note}"

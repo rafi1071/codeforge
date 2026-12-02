@@ -22,7 +22,7 @@ _TRANSIENT_MARKERS = ("429", "503", "resource_exhausted", "unavailable", "rate l
 _RETRY_DELAY_RE = re.compile(r"retryDelay['\":\s]+([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE)
 
 
-def _retry_transient(fn: Callable[[], _T], delays: tuple[float, ...] = (2.0, 5.0, 10.0)) -> _T:
+def _retry_transient(fn: Callable[[], _T], delays: tuple[float, ...] = (4.0, 10.0, 20.0)) -> _T:
     """Retry transient rate-limit/5xx API errors while failing immediately on permanent 4xx errors."""
     for idx, base_wait in enumerate((*delays, None)):
         try:
@@ -144,22 +144,43 @@ class GeminiAPIAdapter(ModelAdapter):
     def generate(self, request: ModelRequest) -> ModelResponse:
         client = self._get_client()
         t0 = time.perf_counter()
-        resp = _retry_transient(
-            lambda: client.models.generate_content(
-                model=self.cfg.model_id,
-                contents=request.user_prompt,
-                config={
-                    "system_instruction": request.system_prompt,
-                    "temperature": request.temperature,
-                    "max_output_tokens": max(request.max_tokens, 4096),
-                },
+        try:
+            resp = _retry_transient(
+                lambda: client.models.generate_content(
+                    model=self.cfg.model_id,
+                    contents=request.user_prompt,
+                    config={
+                        "system_instruction": request.system_prompt,
+                        "temperature": request.temperature,
+                        "max_output_tokens": max(request.max_tokens, 4096),
+                    },
+                )
             )
-        )
+        except Exception as exc:
+            msg = str(exc)
+            if "404" in msg or "not_found" in msg.lower():
+                avail = self._list_available_models(client)
+                if avail:
+                    raise RuntimeError(f"{msg} | Available Gemini models: {', '.join(avail)}") from exc
+            raise
         latency = round(time.perf_counter() - t0, 4)
         try:
             content = getattr(resp, "text", "") or ""
         except Exception:
             content = ""
+        part_note = ""
+        if not content:
+            try:
+                cands = getattr(resp, "candidates", None) or []
+                parts = getattr(getattr(cands[0], "content", None), "parts", None) or [] if cands else []
+                kinds = [
+                    "function_call" if getattr(p, "function_call", None) else ("thought" if getattr(p, "thought", False) else "other")
+                    for p in parts
+                ]
+                if kinds:
+                    part_note = f"[empty text; parts={kinds}]"
+            except Exception:
+                part_note = "[empty text]"
         usage = getattr(resp, "usage_metadata", None)
         in_tok = int(getattr(usage, "prompt_token_count", 0) or estimate_tokens(request.user_prompt))
         cand_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
@@ -172,8 +193,25 @@ class GeminiAPIAdapter(ModelAdapter):
             cost_usd=_compute_token_cost(self.cfg, in_tok, out_tok),
             latency_sec=latency,
             model_id=self.cfg.model_id,
-            reasoning_trace=_extract_reasoning(content),
+            reasoning_trace=_extract_reasoning(content) or part_note,
         )
+
+    @staticmethod
+    def _list_available_models(client: Any, limit: int = 12) -> list[str]:
+        try:
+            names: list[str] = []
+            for m in client.models.list():
+                actions = getattr(m, "supported_actions", None) or []
+                if actions and "generateContent" not in actions:
+                    continue
+                name = str(getattr(m, "name", "") or "").removeprefix("models/")
+                if name:
+                    names.append(name)
+                if len(names) >= limit:
+                    break
+            return names
+        except Exception:
+            return []
 
 
 class OllamaAdapter(ModelAdapter):
