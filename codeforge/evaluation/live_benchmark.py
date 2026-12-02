@@ -47,6 +47,16 @@ def _infer_tier_pricing(provider: str, model_id: str, base_cfg: ModelTierConfig)
             return 0.15, 0.60
         if "gpt-4o" in low or "gpt-5" in low or "o3" in low:
             return 2.50, 10.00
+        if "gpt-oss-120b" in low:
+            return 0.15, 0.75
+        if "gpt-oss-20b" in low:
+            return 0.10, 0.50
+        if "llama-3.1-8b" in low or "llama3-8b" in low:
+            return 0.05, 0.08
+        if "llama-3.3-70b" in low or "qwen" in low:
+            return 0.59, 0.79
+        if "deepseek" in low:
+            return 0.27, 1.10
     return base_cfg.input_cost_per_1m, base_cfg.output_cost_per_1m
 
 

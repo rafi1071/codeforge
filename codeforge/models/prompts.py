@@ -15,7 +15,7 @@ SYSTEM_PROMPT = (
     "<<<SEARCH>>>\n<exact existing lines>\n<<<REPLACE>>>\n<fixed lines>\n<<<END_PATCH>>>\n"
     "Always specify the exact relative/path.py in <<<PATCH: ...>>>. "
     "You may emit multiple <<<PATCH: ...>>> blocks for multiple hunks/files.\n"
-    "Keep changes minimal, preserve existing public interfaces, and ensure valid Python syntax."
+    "Modify production source files (not test files) to fix the bug, keep changes minimal, preserve existing public interfaces, and ensure valid Python syntax."
 )
 
 STRATEGY_DIRECTIVES = {

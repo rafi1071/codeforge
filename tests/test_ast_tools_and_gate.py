@@ -119,6 +119,11 @@ class TestAstToolsAndStaticGate(unittest.TestCase):
             self.assertEqual(len(edits_nocolon), 1)
             self.assertIn("return a + b", edits_nocolon[0].new_content)
 
+            eq_sep = "<<<PATCH: x.py>>>\n<<<SEARCH\n    return a - b\n=======\n    return a + b\n>>>>>>>"
+            edits_eq = parse_model_edits(eq_sep, root)
+            self.assertEqual(len(edits_eq), 1)
+            self.assertIn("return a + b", edits_eq[0].new_content)
+
 
 if __name__ == "__main__":
     unittest.main()

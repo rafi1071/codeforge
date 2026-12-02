@@ -23,18 +23,22 @@ _RETRY_DELAY_RE = re.compile(r"retryDelay['\":\s]+([0-9]+(?:\.[0-9]+)?)s", re.IG
 
 
 def _retry_transient(fn: Callable[[], _T], delays: tuple[float, ...] = (4.0, 10.0, 20.0)) -> _T:
-    """Retry transient rate-limit/5xx API errors while failing immediately on permanent 4xx errors."""
+    """Retry transient rate-limit/5xx API errors while failing immediately on permanent or daily-quota errors."""
     for idx, base_wait in enumerate((*delays, None)):
         try:
             return fn()
         except Exception as exc:
             msg = str(exc)
             low = msg.lower()
-            is_transient = any(marker in low for marker in _TRANSIENT_MARKERS)
+            is_daily_quota = "per day" in low or "perday" in low
+            m = _RETRY_DELAY_RE.search(msg)
+            parsed_delay = float(m.group(1)) if m else None
+            is_transient = (not is_daily_quota) and (parsed_delay is None or parsed_delay <= 120.0) and any(
+                marker in low for marker in _TRANSIENT_MARKERS
+            )
             if base_wait is None or not is_transient or idx >= len(delays):
                 raise
-            m = _RETRY_DELAY_RE.search(msg)
-            sleep_sec = min(max(float(m.group(1)), base_wait), 30.0) if m else base_wait
+            sleep_sec = min(max(parsed_delay, base_wait), 30.0) if parsed_delay is not None else base_wait
             time.sleep(sleep_sec)
     raise RuntimeError("Unreachable retry loop exit")
 
@@ -89,10 +93,10 @@ class OpenAICompatibleAdapter(ModelAdapter):
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": request.user_prompt},
             ],
-            "max_tokens": request.max_tokens,
+            "max_tokens": max(request.max_tokens, 4096),
             "temperature": request.temperature,
         }
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": "codeforge/0.1"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
@@ -106,7 +110,7 @@ class OpenAICompatibleAdapter(ModelAdapter):
         body = _post_json(req, self.timeout_sec)
         latency = round(time.perf_counter() - t0, 4)
 
-        content = body["choices"][0]["message"]["content"]
+        content = body["choices"][0]["message"].get("content") or ""
         usage = body.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens") or estimate_tokens(request.system_prompt + request.user_prompt))
         out_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
@@ -144,16 +148,22 @@ class GeminiAPIAdapter(ModelAdapter):
     def generate(self, request: ModelRequest) -> ModelResponse:
         client = self._get_client()
         t0 = time.perf_counter()
+        gen_cfg: dict[str, Any] = {
+            "system_instruction": request.system_prompt,
+            "temperature": request.temperature,
+            "max_output_tokens": max(request.max_tokens, 16384),
+        }
+        low_model = self.cfg.model_id.lower()
+        if "gemini-3" in low_model:
+            gen_cfg["thinking_config"] = {"thinking_level": "LOW"}
+        elif "gemini-2.5" in low_model:
+            gen_cfg["thinking_config"] = {"thinking_budget": 1024}
         try:
             resp = _retry_transient(
                 lambda: client.models.generate_content(
                     model=self.cfg.model_id,
                     contents=request.user_prompt,
-                    config={
-                        "system_instruction": request.system_prompt,
-                        "temperature": request.temperature,
-                        "max_output_tokens": max(request.max_tokens, 4096),
-                    },
+                    config=gen_cfg,
                 )
             )
         except Exception as exc:

@@ -312,14 +312,15 @@ class RepositoryRetriever:
                 (max(1, int(s["start_line"])), min(len(lines), int(s["end_line"])))
                 for s in matched_syms[:6]
             ]
-            # Collapse huge enclosing spans when more specific inner symbols matched
+            # Collapse huge enclosing spans (>120 lines) only when multiple inner symbols matched
             spans: list[tuple[int, int]] = []
             for idx, (sl, el) in enumerate(raw_spans):
-                has_inner = any(
-                    j != idx and sl <= osl and oel <= el and (oel - osl) < (el - sl)
+                inner_count = sum(
+                    1
                     for j, (osl, oel) in enumerate(raw_spans)
+                    if j != idx and sl <= osl and oel <= el and (oel - osl) < (el - sl)
                 )
-                if has_inner and (el - sl + 1) > 50:
+                if inner_count >= 2 and (el - sl + 1) > 120:
                     spans.append((sl, min(el, sl + 4)))
                 else:
                     spans.append((sl, el))
@@ -388,18 +389,22 @@ class RepositoryRetriever:
         additional_budget: int = 800,
     ) -> RetrievalResult:
         """Expand an existing RetrievalResult with missing files, graph neighbors, or symbol hits."""
-        existing = {sl.path for sl in current.slices}
+        existing_by_path = {sl.path: idx for idx, sl in enumerate(current.slices)}
         candidates: list[tuple[str, float, str]] = []
         seen_cand: set[str] = set()
+        explicit_set = {p.strip().replace("\\", "/") for p in (extra_paths or []) if p.strip()}
 
-        def _queue(fp: str, score: float, reason: str) -> None:
+        def _queue(fp: str, score: float, reason: str, allow_upgrade: bool = False) -> None:
             norm = fp.strip().replace("\\", "/")
-            if norm and norm not in existing and norm not in seen_cand:
-                seen_cand.add(norm)
-                candidates.append((norm, score, reason))
+            if not norm or norm in seen_cand:
+                return
+            if norm in existing_by_path and not allow_upgrade:
+                return
+            seen_cand.add(norm)
+            candidates.append((norm, score, reason))
 
         for fp in extra_paths or []:
-            _queue(fp, 5.0, "requested_or_traceback")
+            _queue(fp, 5.0, "requested_or_traceback", allow_upgrade=True)
         if extra_keywords:
             for sym in self.store.find_symbols(extra_keywords):
                 _queue(str(sym["file_path"]), 3.0, f"expanded_sym:{sym['qualname']}")
@@ -421,6 +426,22 @@ class RepositoryRetriever:
                 break
             lines = self._read_lines(fp)
             if not lines:
+                continue
+            if fp in explicit_set and fp in existing_by_path:
+                # Upgrade partial slice to full file (or expanded window) on explicit request
+                max_lines = min(len(lines), 1000)
+                snippet, s_line, e_line = "\n".join(lines[:max_lines]), 1, max_lines
+                toks = estimate_tokens(snippet)
+                new_slices[existing_by_path[fp]] = RetrievedSlice(
+                    path=fp,
+                    content=snippet,
+                    start_line=s_line,
+                    end_line=e_line,
+                    relevance=round(score, 3),
+                    reason=reason,
+                    tokens=toks,
+                )
+                used += toks
                 continue
             added_files += 1
             if len(lines) <= 100:

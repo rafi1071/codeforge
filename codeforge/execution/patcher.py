@@ -15,7 +15,7 @@ _FILE_BLOCK_RE = re.compile(
     re.DOTALL,
 )
 _SEARCH_REPLACE_RE = re.compile(
-    r"<<<PATCH:?\s*([^\n>]+?)\s*>>>\s*<<<SEARCH>>>\r?\n(.*?)\r?\n<<<REPLACE>>>\r?\n(.*?)(?:\r?\n<<<END_PATCH>>>|$)",
+    r"<{2,3}\s*PATCH:?\s*([^\n>]+?)\s*>{1,3}\s*<{2,3}\s*SEARCH\s*>{0,3}\r?\n(.*?)\r?\n(?:<{2,3}\s*REPLACE\s*>{0,3}|={5,})\r?\n(.*?)(?:\r?\n(?:<{2,3}\s*END_PATCH\s*>{0,3}|>{5,})|$)",
     re.DOTALL,
 )
 _MARKDOWN_PY_RE = re.compile(

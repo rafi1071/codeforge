@@ -141,7 +141,7 @@ class TestCloudAdaptersAndNotebook(unittest.TestCase):
                 max_tokens=1500,
             )
         )
-        self.assertEqual(captured_cfg["max_output_tokens"], 4096)
+        self.assertEqual(captured_cfg["max_output_tokens"], 16384)
         self.assertEqual(resp.output_tokens, 250)
 
         # Fail-loud CLI exit code 1 + surfaced first_error when all live model calls raise
