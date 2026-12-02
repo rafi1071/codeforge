@@ -104,6 +104,21 @@ class TestAstToolsAndStaticGate(unittest.TestCase):
             self.assertEqual(len(edits), 1)
             self.assertIn("return a + b", edits[0].new_content)
 
+            md_heading = "File: `x.py`\n```python\ndef add(a, b):\n    return a + b\n```"
+            edits_heading = parse_model_edits(md_heading, root)
+            self.assertEqual(len(edits_heading), 1)
+            self.assertEqual(edits_heading[0].path, "x.py")
+
+            md_inside = "```python\n# x.py\ndef add(a, b):\n    return a + b\n```"
+            edits_inside = parse_model_edits(md_inside, root)
+            self.assertEqual(len(edits_inside), 1)
+            self.assertEqual(edits_inside[0].path, "x.py")
+
+            no_colon = "<<<PATCH x.py>>>\n<<<SEARCH>>>\n    return a - b\n<<<REPLACE>>>\n    return a + b\n<<<END_PATCH>>>"
+            edits_nocolon = parse_model_edits(no_colon, root)
+            self.assertEqual(len(edits_nocolon), 1)
+            self.assertIn("return a + b", edits_nocolon[0].new_content)
+
 
 if __name__ == "__main__":
     unittest.main()

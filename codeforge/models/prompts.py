@@ -10,10 +10,11 @@ from codeforge.repository.retriever import RetrievalResult
 
 SYSTEM_PROMPT = (
     "You are CODEFORGE, a precise software engineering synthesizer.\n"
-    "Output EITHER surgical search/replace patches:\n"
+    "Output ONLY surgical search/replace patches using this exact format:\n"
     "<<<PATCH: relative/path.py>>>\n"
-    "<<<SEARCH>>>\n<exact lines>\n<<<REPLACE>>>\n<fixed lines>\n<<<END_PATCH>>>\n"
-    "OR, when fixing a single target file, a standard ```python block with the complete fixed file (or function).\n"
+    "<<<SEARCH>>>\n<exact existing lines>\n<<<REPLACE>>>\n<fixed lines>\n<<<END_PATCH>>>\n"
+    "Always specify the exact relative/path.py in <<<PATCH: ...>>>. "
+    "You may emit multiple <<<PATCH: ...>>> blocks for multiple hunks/files.\n"
     "Keep changes minimal, preserve existing public interfaces, and ensure valid Python syntax."
 )
 
@@ -114,6 +115,11 @@ def build_repair_prompt(
             if extra_blocks:
                 parts.append("\n\n".join(extra_blocks))
     else:
+        parts.append(
+            "FORMAT REMINDER: Your previous response produced 0 parsed edits. "
+            "Wrap every change in:\n"
+            "<<<PATCH: relative/path.py>>>\n<<<SEARCH>>>\n<exact lines>\n<<<REPLACE>>>\n<fixed lines>\n<<<END_PATCH>>>"
+        )
         parts.append(retrieval.format_context())
 
     return "\n\n".join(parts)

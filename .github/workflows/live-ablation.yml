@@ -18,7 +18,7 @@ on:
       strong_model:
         description: "Strong / flagship model ID"
         required: true
-        default: "gemini-3.8-flash"
+        default: "gemini-3-flash-preview"
       base_url:
         description: "Optional OpenAI-compatible base URL (for openai_compat)"
         required: false

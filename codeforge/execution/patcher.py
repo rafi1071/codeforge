@@ -15,13 +15,14 @@ _FILE_BLOCK_RE = re.compile(
     re.DOTALL,
 )
 _SEARCH_REPLACE_RE = re.compile(
-    r"<<<PATCH:\s*([^\n>]+?)\s*>>>\s*<<<SEARCH>>>\r?\n(.*?)\r?\n<<<REPLACE>>>\r?\n(.*?)(?:\r?\n<<<END_PATCH>>>|$)",
+    r"<<<PATCH:?\s*([^\n>]+?)\s*>>>\s*<<<SEARCH>>>\r?\n(.*?)\r?\n<<<REPLACE>>>\r?\n(.*?)(?:\r?\n<<<END_PATCH>>>|$)",
     re.DOTALL,
 )
 _MARKDOWN_PY_RE = re.compile(
-    r"(?:#\s*FILE:\s*([^\n]+\.py)\s*\r?\n)?```(?:python|py)?\s*\r?\n(.*?)\r?\n```",
-    re.DOTALL,
+    r"(?:(?:#\s*FILE:\s*|File:\s*|`|\*\*)([^\n`*]+?\.py)(?:`|\*\*|\s*\([^\n]*\))?\s*\r?\n)?```(?:python|py)?\s*\r?\n(.*?)\r?\n```",
+    re.DOTALL | re.IGNORECASE,
 )
+_FIRST_LINE_PATH_RE = re.compile(r"^\s*#\s*(?:FILE:\s*)?([A-Za-z0-9_./\\-]+\.py)\b", re.IGNORECASE)
 _REASONING_RE = re.compile(
     r"(?:<<<REASONING>>>\s*(.*?)\s*<<<END_REASONING>>>|^REASONING:\s*(.+)$)",
     re.DOTALL | re.MULTILINE,
@@ -219,11 +220,18 @@ def parse_model_edits(
     if edits:
         return edits
 
-    # 4. Fallback: standard markdown ```python code block (helps 1.5B models that ignore custom tags)
+    # 4. Fallback: standard markdown ```python code block (helps small models that ignore custom tags)
     md_matches = _MARKDOWN_PY_RE.findall(raw_text)
     if md_matches:
         for explicit_path, snippet in md_matches:
-            rel_norm = explicit_path.strip().replace("\\", "/") if explicit_path else (
+            inferred = explicit_path.strip()
+            if not inferred:
+                first_line = snippet.lstrip().splitlines()[0] if snippet.strip() else ""
+                m_first = _FIRST_LINE_PATH_RE.match(first_line)
+                if m_first:
+                    inferred = m_first.group(1)
+                    snippet = "\n".join(snippet.lstrip().splitlines()[1:])
+            rel_norm = inferred.strip().replace("\\", "/") if inferred else (
                 default_targets[0].replace("\\", "/") if default_targets and len(default_targets) == 1 else ""
             )
             if not rel_norm:
