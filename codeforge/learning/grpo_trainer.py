@@ -149,6 +149,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default="checkpoints/codeforge_grpo_lora")
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--max-steps", type=int, default=100)
+    parser.add_argument("--max-prompt-length", type=int, default=2048)
+    parser.add_argument("--max-completion-length", type=int, default=1024)
+    parser.add_argument("--lora-rank", type=int, default=16)
     parser.add_argument("--no-sandbox", action="store_true", help="Disable sandboxed unit-test execution during reward scoring")
     args = parser.parse_args(argv)
 
@@ -157,6 +160,9 @@ def main(argv: list[str] | None = None) -> int:
         dataset_jsonl=Path(args.dataset),
         output_dir=Path(args.out),
         max_steps=args.max_steps,
+        max_prompt_length=args.max_prompt_length,
+        max_completion_length=args.max_completion_length,
+        lora_rank=args.lora_rank,
         use_sandbox=not args.no_sandbox,
     )
     out = train_grpo(cfg, Path(args.workspace).resolve())

@@ -259,6 +259,41 @@ class TestSurgicalEngineAndAblation(unittest.TestCase):
             self.assertFalse(fail_rec["success"])
             self.assertTrue(fail_rec["test_command"])
 
+            # With escalation fallback available, SMALL_MODEL uses bounded fast_probe (max 2 calls instead of 4) before escalating
+            small_calls = 0
+
+            def fail_small(_req: ModelRequest) -> str:
+                nonlocal small_calls
+                small_calls += 1
+                return "cannot solve"
+
+            reg_probe = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], fail_small),
+                StrategyTier.STRONG_MODEL: ScriptedModelAdapter(
+                    DEFAULT_TIERS["strong_model"],
+                    lambda _r: json.dumps({
+                        "reasoning": "strong fix",
+                        "edits": [{"path": "calc.py", "new_content": "from helper import SCALE_FACTOR\ndef run(x: int) -> int:\n    return x * SCALE_FACTOR\n"}],
+                    }),
+                ),
+            })
+            cfg_probe = CodeforgeConfig(
+                workspace_root=root,
+                state_dir=Path(tmp) / "probe_state",
+                routing_policy="rule",
+                max_repair_iterations=3,
+                beam_width=2,
+                allow_escalation=True,
+                enable_adversarial_tests=False,
+            )
+            with Orchestrator(cfg_probe, registry=reg_probe) as orch:
+                res_probe = orch.solve(
+                    TaskSpec(task_id="probe-1", description="Fix run in calc.py", target_files=["calc.py"], test_command=[sys.executable, "-m", "unittest", "tests/test_calc.py"])
+                )
+            self.assertTrue(res_probe.success)
+            self.assertEqual(small_calls, 2)
+            self.assertEqual(res_probe.model_calls, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

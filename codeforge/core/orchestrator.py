@@ -114,7 +114,7 @@ class Orchestrator:
 
         attempted_tiers = 0
         tried_adapters: list[object] = []
-        for tier in routing.escalation_ladder:
+        for idx, tier in enumerate(routing.escalation_ladder):
             if tier == StrategyTier.DETERMINISTIC_TOOL:
                 if not parsed.is_deterministic_eligible or not parsed.deterministic_action:
                     continue
@@ -138,6 +138,13 @@ class Orchestrator:
             if any(adapter_obj is prev for prev in tried_adapters):
                 continue
             tried_adapters.append(adapter_obj)
+            has_escalation_fallback = any(
+                next_t != StrategyTier.DETERMINISTIC_TOOL
+                and self.registry.has(next_t)
+                and self.registry.get(next_t) is not adapter_obj
+                and all(self.registry.get(next_t) is not prev for prev in tried_adapters)
+                for next_t in routing.escalation_ladder[idx + 1 :]
+            )
 
             if attempted_tiers > 0:
                 escalations += 1
@@ -152,6 +159,7 @@ class Orchestrator:
                 test_cmd=test_cmd,
                 baseline_failures=baseline_failures,
                 prior_failures=prior_failures_seen,
+                fast_probe=bool(has_escalation_fallback and tier == StrategyTier.SMALL_MODEL),
             )
             candidates.extend(tier_cands)
             total_model_calls += stats["calls"]
@@ -367,6 +375,7 @@ class Orchestrator:
         test_cmd: list[str],
         baseline_failures: set[str],
         prior_failures: list[FailureCategory],
+        fast_probe: bool = False,
     ) -> tuple[PatchCandidate | None, list[PatchCandidate], dict]:
         adapter = self.registry.get(tier)
         tier_cands: list[PatchCandidate] = []
@@ -403,7 +412,9 @@ class Orchestrator:
                 "files_inspected": active_retrieval.files_inspected,
             }
 
-        for iteration in range(self.config.max_repair_iterations):
+        tier_max_iters = min(self.config.max_repair_iterations, 2) if fast_probe else self.config.max_repair_iterations
+        tier_beam = 1 if fast_probe else self.config.beam_width
+        for iteration in range(tier_max_iters):
             mem_hints: list[ProceduralStrategy] = []
             if self.config.enable_memory:
                 last_fail = prior_failures[-1] if prior_failures else None
@@ -415,7 +426,7 @@ class Orchestrator:
                 parent_branch = unexpanded[0] if unexpanded else max(frontier, key=lambda c: c.score)
                 expanded_ids.add(parent_branch.candidate_id)
 
-            n_samples = self.config.beam_width if (iteration == 0 and parent_branch is None) else 1
+            n_samples = tier_beam if (iteration == 0 and parent_branch is None) else 1
             for sample_idx in range(n_samples):
                 branch_strategy = self._choose_branch_strategy(strategy_order, sample_idx, parent_branch)
                 if (
