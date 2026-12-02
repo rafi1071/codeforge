@@ -26,21 +26,21 @@ on:
       suite:
         description: "Benchmark suite"
         required: true
-        default: "cee_mini"
+        default: "oss_jsonl"
         type: choice
         options:
+          - oss_jsonl
           - cee_mini
           - cee_pro
           - cee_20
-          - oss_jsonl
       tasks_jsonl:
         description: "Path to OSS tasks JSONL when suite=oss_jsonl"
         required: false
-        default: ""
+        default: "research/oss_tasks.jsonl"
       limit:
         description: "Optional task limit (0 = full suite)"
         required: false
-        default: "5"
+        default: "6"
 
 jobs:
   live-ablation:
@@ -63,6 +63,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CODEFORGE_API_KEY: ${{ secrets.CODEFORGE_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           if [ "${{ inputs.suite }}" = "oss_jsonl" ]; then
             python -m codeforge.cli exp-oss \
@@ -83,6 +85,14 @@ jobs:
               --limit "${{ inputs.limit }}" \
               --out research/results_live
           fi
+
+      - name: Publish Ablation Table to Job Summary
+        run: |
+          for md in research/results_live/oss_ablation.md research/results_live/four_way_ablation.md; do
+            if [ -f "$md" ]; then
+              cat "$md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
       - name: Export Stage-5 SFT and GRPO datasets
         run: |

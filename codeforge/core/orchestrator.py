@@ -94,6 +94,9 @@ class Orchestrator:
         )
         features = self.feature_extractor.extract(parsed, self.store, retrieval)
         test_cmd = spec.test_command or self.test_runner.default_test_command(self.workspace_root)
+        verification_files = (
+            spec.metadata.get("verification_files") if isinstance(spec.metadata, dict) else None
+        )
         baseline_failures = self.test_runner.capture_baseline_failures(self.workspace_root, test_cmd)
 
         routing = self.router.route(features, allow_escalation=self.config.allow_escalation)
@@ -121,7 +124,9 @@ class Orchestrator:
                 if attempted_tiers > 0:
                     escalations += 1
                 attempted_tiers += 1
-                cand = self._run_deterministic_tier(parsed, test_cmd, baseline_failures)
+                cand = self._run_deterministic_tier(
+                    parsed, test_cmd, baseline_failures, extra_files=verification_files
+                )
                 candidates.append(cand)
                 if cand.execution:
                     total_cpu_sec += cand.execution.cpu_time_sec
@@ -160,6 +165,7 @@ class Orchestrator:
                 baseline_failures=baseline_failures,
                 prior_failures=prior_failures_seen,
                 fast_probe=bool(has_escalation_fallback and tier == StrategyTier.SMALL_MODEL),
+                extra_files=verification_files,
             )
             candidates.extend(tier_cands)
             total_model_calls += stats["calls"]
@@ -281,6 +287,7 @@ class Orchestrator:
         parsed: ParsedTask,
         test_cmd: list[str],
         baseline_failures: set[str],
+        extra_files: dict[str, str] | None = None,
     ) -> PatchCandidate:
         assert parsed.deterministic_action is not None
         try:
@@ -297,7 +304,11 @@ class Orchestrator:
         outcome: ExecutionOutcome | None = None
         if gate.passed:
             outcome = self.test_runner.verify(
-                self.workspace_root, edits, command=test_cmd, baseline_failures=baseline_failures
+                self.workspace_root,
+                edits,
+                command=test_cmd,
+                baseline_failures=baseline_failures,
+                extra_files=extra_files,
             )
         return PatchCandidate(
             candidate_id="det-0",
@@ -376,6 +387,7 @@ class Orchestrator:
         baseline_failures: set[str],
         prior_failures: list[FailureCategory],
         fast_probe: bool = False,
+        extra_files: dict[str, str] | None = None,
     ) -> tuple[PatchCandidate | None, list[PatchCandidate], dict]:
         adapter = self.registry.get(tier)
         tier_cands: list[PatchCandidate] = []
@@ -557,7 +569,11 @@ class Orchestrator:
 
                 if cand.static_gate.passed:
                     cand.execution = self.test_runner.verify(
-                        self.workspace_root, edits, command=test_cmd, baseline_failures=baseline_failures
+                        self.workspace_root,
+                        edits,
+                        command=test_cmd,
+                        baseline_failures=baseline_failures,
+                        extra_files=extra_files,
                     )
                     cpu_sec += cand.execution.cpu_time_sec
                     peak_rss = max(peak_rss, cand.execution.peak_rss_mb)

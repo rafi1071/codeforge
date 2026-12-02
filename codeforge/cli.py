@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rep.add_argument("--out", default="research/results", help="Output report directory")
 
     p_oss = sub.add_parser("exp-oss", help="Run 4-way ablation on external SWE-bench/git JSONL tasks")
-    p_oss.add_argument("--tasks", required=True, help="Path to OSS tasks JSONL file")
+    p_oss.add_argument("--tasks", default="research/oss_tasks.jsonl", help="Path to OSS tasks JSONL file")
     p_oss.add_argument("--provider", required=True, choices=["transformers", "ollama", "openai_compat", "gemini"])
     p_oss.add_argument("--small-model", default="Qwen/Qwen2.5-Coder-1.5B-Instruct")
     p_oss.add_argument("--strong-model", default="Qwen/Qwen2.5-Coder-7B-Instruct")

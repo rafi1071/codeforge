@@ -84,6 +84,10 @@ class StaticPruningGate:
                     if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                         warnings.append(f"Security warning in {path}:{node.lineno}: subprocess shell=True")
 
+        # Skip module-level undefined check when module star-imports exist
+        if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in tree.body):
+            return errors, warnings
+
         # Check top-level and function-level obvious undefined names in conservative fashion
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -95,38 +99,48 @@ class StaticPruningGate:
                         errors.extend(self._check_func_undefined(path, item, cls_bindings))
         return errors, warnings
 
+    @staticmethod
+    def _collect_arg_names(args: ast.arguments) -> set[str]:
+        names = {
+            arg.arg
+            for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)
+        }
+        if args.vararg:
+            names.add(args.vararg.arg)
+        if args.kwarg:
+            names.add(args.kwarg.arg)
+        return names
+
     def _check_func_undefined(
         self,
         path: str,
         func: ast.FunctionDef | ast.AsyncFunctionDef,
         outer_names: set[str],
     ) -> list[str]:
-        # Skip nested-closure ambiguity when inner functions or star-imports exist
+        # Skip when star-imports exist inside the function
         if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(func)):
             return []
 
-        local_names = set(outer_names)
-        for arg in (
-            list(func.args.posonlyargs)
-            + list(func.args.args)
-            + list(func.args.kwonlyargs)
-        ):
-            local_names.add(arg.arg)
-        if func.args.vararg:
-            local_names.add(func.args.vararg.arg)
-        if func.args.kwarg:
-            local_names.add(func.args.kwarg.arg)
-
+        local_names = set(outer_names) | self._collect_arg_names(func.args)
         local_names |= self._collect_scope_bindings(func.body)
 
-        # Include comprehension variables so generator/listcomp targets are not flagged
+        # Include comprehension, closure, lambda, exception, and pattern-match bindings
         for node in ast.walk(func):
             if isinstance(node, ast.comprehension):
                 local_names |= self._extract_target_names(node.target)
             elif isinstance(node, ast.ExceptHandler) and node.name:
                 local_names.add(node.name)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not func:
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not func:
                 local_names.add(node.name)
+                local_names |= self._collect_arg_names(node.args)
+            elif isinstance(node, ast.ClassDef):
+                local_names.add(node.name)
+            elif isinstance(node, ast.Lambda):
+                local_names |= self._collect_arg_names(node.args)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                local_names.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                local_names.add(node.rest)
 
         errors: list[str] = []
         seen: set[str] = set()

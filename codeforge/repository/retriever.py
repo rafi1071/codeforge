@@ -217,12 +217,13 @@ class RepositoryRetriever:
             for edge in self.store.get_neighbors(cur_file):
                 edges_traversed += 1
                 neighbor = str(edge["dst_file"]) if edge["src_file"] == cur_file else str(edge["src_file"])
+                if neighbor in visited_hops:
+                    continue
                 etype = str(edge["edge_type"])
                 decay = 0.65 if etype == "calls" else (0.55 if etype == "imports" else 0.40)
                 boost(neighbor, cur_score * decay * 0.5, f"graph_{etype}_hop{depth + 1}")
-                if neighbor not in visited_hops:
-                    visited_hops[neighbor] = depth + 1
-                    queue.append((neighbor, depth + 1, cur_score * decay))
+                visited_hops[neighbor] = depth + 1
+                queue.append((neighbor, depth + 1, cur_score * decay))
 
         if max_depth == 0 and edges_traversed > 0:
             max_depth = 1
@@ -245,6 +246,7 @@ class RepositoryRetriever:
             inspected_files.add(fp)
             is_primary = fp in parsed_task.spec.target_files or fp in matched_sym_by_file
 
+            remaining = token_budget - used
             # Full file only when primary and compact (<=120 lines); otherwise targeted symbol/signature slices!
             if is_primary and len(lines) <= 120:
                 snippet = "\n".join(lines)
@@ -252,18 +254,27 @@ class RepositoryRetriever:
                 reason = reasons.get(fp, "primary_file")
             else:
                 snippet, s_line, e_line = self._extract_targeted_slice(
-                    fp, lines, matched_sym_by_file.get(fp, [])
+                    fp, lines, matched_sym_by_file.get(fp, []), max_tokens=remaining
                 )
                 reason = reasons.get(fp, "graph_slice")
 
             toks = estimate_tokens(snippet)
             if used + toks > token_budget:
-                if used == 0:
-                    # Ensure at least a trimmed slice from top ranked file fits
-                    max_lines = max(10, (token_budget * 4) // 60)
-                    snippet = "\n".join(lines[:max_lines])
-                    s_line, e_line = 1, min(len(lines), max_lines)
+                if used == 0 or (is_primary and remaining >= 160):
+                    # Trim leading lines of the snippet to fit inside remaining budget
+                    snip_lines = snippet.splitlines()
+                    lo, hi = 1, len(snip_lines)
+                    while lo < hi:
+                        mid = (lo + hi + 1) // 2
+                        if estimate_tokens("\n".join(snip_lines[:mid])) <= remaining:
+                            lo = mid
+                        else:
+                            hi = mid - 1
+                    snippet = "\n".join(snip_lines[: max(1, lo)])
+                    e_line = min(e_line, s_line + max(1, lo) - 1)
                     toks = estimate_tokens(snippet)
+                    if used + toks > token_budget:
+                        continue
                 else:
                     continue
 
@@ -287,6 +298,7 @@ class RepositoryRetriever:
         rel_path: str,
         lines: list[str],
         matched_syms: list[dict[str, object]],
+        max_tokens: int | None = None,
     ) -> tuple[str, int, int]:
         """Return import header + matched symbol bodies or structural outline to save context tokens."""
         header_end = min(len(lines), 15)
@@ -296,18 +308,39 @@ class RepositoryRetriever:
             if ln.startswith(("import ", "from "))
         ]
         if matched_syms:
-            chunks: list[str] = []
-            if import_lines:
-                chunks.append("\n".join(import_lines))
-            min_line = int(matched_syms[0]["start_line"])
-            max_line = int(matched_syms[0]["end_line"])
-            for sym in matched_syms[:4]:
-                sl = max(1, int(sym["start_line"]))
-                el = min(len(lines), int(sym["end_line"]))
+            raw_spans = [
+                (max(1, int(s["start_line"])), min(len(lines), int(s["end_line"])))
+                for s in matched_syms[:6]
+            ]
+            # Collapse huge enclosing spans when more specific inner symbols matched
+            spans: list[tuple[int, int]] = []
+            for idx, (sl, el) in enumerate(raw_spans):
+                has_inner = any(
+                    j != idx and sl <= osl and oel <= el and (oel - osl) < (el - sl)
+                    for j, (osl, oel) in enumerate(raw_spans)
+                )
+                if has_inner and (el - sl + 1) > 50:
+                    spans.append((sl, min(el, sl + 4)))
+                else:
+                    spans.append((sl, el))
+
+            merged: list[tuple[int, int]] = []
+            for sl, el in sorted(spans):
+                if merged and sl <= merged[-1][1] + 1:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], el))
+                else:
+                    merged.append((sl, el))
+
+            chunks: list[str] = ["\n".join(import_lines)] if import_lines else []
+            min_line, max_line = merged[0]
+            for sl, el in merged[:5]:
+                body = "\n".join(lines[sl - 1 : el])
+                candidate = "\n...\n".join([*chunks, body])
+                if max_tokens and len(chunks) > (1 if import_lines else 0) and estimate_tokens(candidate) > max_tokens:
+                    break
+                chunks.append(body)
                 min_line = min(min_line, sl)
                 max_line = max(max_line, el)
-                body = "\n".join(lines[sl - 1 : el])
-                chunks.append(body)
             return "\n...\n".join(chunks), min_line, max_line
 
         # Neighbor dependency file: provide compact structural outline (signatures + docstrings)

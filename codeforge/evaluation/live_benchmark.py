@@ -23,6 +23,25 @@ from codeforge.models.adapters import (
 from codeforge.models.base import ModelAdapter
 
 
+def _infer_tier_pricing(provider: str, model_id: str, base_cfg: ModelTierConfig) -> tuple[float, float]:
+    """Use realistic per-1M token USD pricing for well-known cloud API models."""
+    low = model_id.lower()
+    if provider in ("gemini", "openai_compat"):
+        if "gemini-2.5-pro" in low:
+            return 1.25, 10.00
+        if "gemini-2.5-flash" in low or "gemini-2.0-flash" in low:
+            return 0.15, 0.60
+        if "claude" in low and "opus" in low:
+            return 5.00, 25.00
+        if "claude" in low and ("sonnet" in low or "3.5" in low or "3.7" in low or "4" in low):
+            return 3.00, 15.00
+        if "gpt-4o-mini" in low or "gpt-5-mini" in low:
+            return 0.15, 0.60
+        if "gpt-4o" in low or "gpt-5" in low or "o3" in low:
+            return 2.50, 10.00
+    return base_cfg.input_cost_per_1m, base_cfg.output_cost_per_1m
+
+
 def build_live_registry(
     provider: str,
     small_model: str = "Qwen/Qwen2.5-Coder-1.5B-Instruct",
@@ -48,12 +67,13 @@ def build_live_registry(
             adapters[tier] = adapter_cache[cache_key]
             continue
 
+        in_cost, out_cost = _infer_tier_pricing(provider, model_id, base_cfg)
         cfg = ModelTierConfig(
             name=base_cfg.name,
             provider=provider,
             model_id=model_id,
-            input_cost_per_1m=base_cfg.input_cost_per_1m,
-            output_cost_per_1m=base_cfg.output_cost_per_1m,
+            input_cost_per_1m=in_cost,
+            output_cost_per_1m=out_cost,
             max_context_tokens=base_cfg.max_context_tokens,
             base_url=base_url,
             api_key_env=base_cfg.api_key_env,

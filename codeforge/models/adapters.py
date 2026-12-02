@@ -39,9 +39,10 @@ class OpenAICompatibleAdapter(ModelAdapter):
         if not base_url:
             raise RuntimeError(f"No base_url configured for OpenAICompatibleAdapter ({self.cfg.model_id})")
         api_key = (
-            os.environ.get(self.cfg.api_key_env, "")
-            if self.cfg.api_key_env
-            else os.environ.get("CODEFORGE_API_KEY", "")
+            (os.environ.get(self.cfg.api_key_env, "") if self.cfg.api_key_env else "")
+            or os.environ.get("CODEFORGE_API_KEY", "")
+            or os.environ.get("OPENROUTER_API_KEY", "")
+            or os.environ.get("OPENAI_API_KEY", "")
         )
 
         url = f"{base_url}/v1/chat/completions" if not base_url.endswith("/v1") else f"{base_url}/chat/completions"
@@ -73,11 +74,13 @@ class OpenAICompatibleAdapter(ModelAdapter):
         usage = body.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens") or estimate_tokens(request.system_prompt + request.user_prompt))
         out_tok = int(usage.get("completion_tokens") or estimate_tokens(content))
+        raw_cost = usage.get("cost")
+        cost = float(raw_cost) if isinstance(raw_cost, (int, float)) else _compute_token_cost(self.cfg, in_tok, out_tok)
         return ModelResponse(
             raw_text=content,
             input_tokens=in_tok,
             output_tokens=out_tok,
-            cost_usd=_compute_token_cost(self.cfg, in_tok, out_tok),
+            cost_usd=cost,
             latency_sec=latency,
             model_id=self.cfg.model_id,
             reasoning_trace=_extract_reasoning(content),
@@ -107,8 +110,12 @@ class GeminiAPIAdapter(ModelAdapter):
         t0 = time.perf_counter()
         resp = client.models.generate_content(
             model=self.cfg.model_id,
-            contents=f"{request.system_prompt}\n\n{request.user_prompt}",
-            config={"temperature": request.temperature, "max_output_tokens": request.max_tokens},
+            contents=request.user_prompt,
+            config={
+                "system_instruction": request.system_prompt,
+                "temperature": request.temperature,
+                "max_output_tokens": request.max_tokens,
+            },
         )
         latency = round(time.perf_counter() - t0, 4)
         content = getattr(resp, "text", "") or ""

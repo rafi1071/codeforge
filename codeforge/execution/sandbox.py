@@ -62,10 +62,14 @@ class SubprocessSandbox:
         shutil.copytree(src, dst, ignore=_ignore)
 
     def _scrubbed_env(self, sbx_root: Path) -> dict[str, str]:
+        py_path = str(sbx_root)
+        src_dir = sbx_root / "src"
+        if src_dir.is_dir():
+            py_path = f"{py_path}{os.pathsep}{src_dir}"
         env: dict[str, str] = {
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONIOENCODING": "utf-8",
-            "PYTHONPATH": str(sbx_root),
+            "PYTHONPATH": py_path,
             "CODEFORGE_SANDBOX": "1",
         }
         for key in self._SAFE_ENV_KEYS:

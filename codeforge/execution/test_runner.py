@@ -52,11 +52,14 @@ class TestRunner:
         return command
 
     def capture_baseline_failures(
-        self, workspace_root: Path, command: list[str] | None = None
+        self,
+        workspace_root: Path,
+        command: list[str] | None = None,
+        extra_files: dict[str, str] | None = None,
     ) -> set[str]:
         """Identify tests already failing before any patch so regressions can be isolated."""
         cmd = self._normalize_command(workspace_root, command or self.default_test_command(workspace_root))
-        raw = self.sandbox.run_with_edits(workspace_root, [], cmd)
+        raw = self.sandbox.run_with_edits(workspace_root, [], cmd, extra_files=extra_files)
         return self._extract_failed_cases(f"{raw.stdout}\n{raw.stderr}")
 
     @staticmethod

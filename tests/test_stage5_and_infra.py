@@ -13,7 +13,8 @@ from codeforge.cli import main as cli_main
 from codeforge.config import DEFAULT_TIERS, CodeforgeConfig
 from codeforge.core.orchestrator import Orchestrator
 from codeforge.core.state import StrategyTier, TaskSpec
-from codeforge.evaluation.oss_benchmark import evaluate_oss_tasks, load_oss_tasks_jsonl, run_oss_ablation
+from codeforge.evaluation.live_benchmark import _infer_tier_pricing
+from codeforge.evaluation.oss_benchmark import OSSTaskInstance, evaluate_oss_tasks, load_oss_tasks_jsonl, run_oss_ablation
 from codeforge.execution.docker_sandbox import DockerSandbox, select_sandbox_backend
 from codeforge.learning.dataset_builder import export_training_datasets, score_completion_reward
 from codeforge.learning.grpo_trainer import GRPOTrainConfig, build_grpo_reward_fn
@@ -216,6 +217,93 @@ class TestStage5AndInfra(unittest.TestCase):
                 rc = cli_main(["exp-oss", "--tasks", str(jsonl), "--provider", "gemini", "--out", str(tmp_path / "oss_cli")])
             self.assertEqual(rc, 0)
             self.assertTrue((tmp_path / "oss_cli" / "oss_ablation.json").exists())
+
+    def test_curated_oss_tasks_src_layout_hidden_verification_and_pricing(self) -> None:
+        curated_path = Path(__file__).resolve().parents[1] / "research" / "oss_tasks.jsonl"
+        curated = load_oss_tasks_jsonl(curated_path)
+        self.assertEqual(len(curated), 6)
+        self.assertTrue(all(item.verification_commit and item.verification_paths for item in curated))
+
+        self.assertEqual(
+            _infer_tier_pricing("gemini", "gemini-2.5-pro", DEFAULT_TIERS["strong_model"]),
+            (1.25, 10.0),
+        )
+        self.assertEqual(
+            _infer_tier_pricing("gemini", "gemini-2.5-flash", DEFAULT_TIERS["small_model"]),
+            (0.15, 0.60),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "src_oss_repo"
+            pkg = repo / "src" / "pkglib"
+            pkg.mkdir(parents=True)
+            subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test User"], check=True, capture_output=True)
+
+            (pkg / "__init__.py").write_text("def add_one(x: int) -> int:\n    return x\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base buggy src layout"], check=True, capture_output=True)
+            base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            tests_dir = repo / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_pkglib.py").write_text(
+                "import unittest\n"
+                "from pkglib import add_one\n\n"
+                "class TestPkgLib(unittest.TestCase):\n"
+                "    def test_add_one(self) -> None:\n"
+                "        self.assertEqual(add_one(4), 5)\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "add hidden regression test"], check=True, capture_output=True)
+            ver_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            inst = OSSTaskInstance(
+                instance_id="src_hidden_test",
+                repo=str(repo),
+                base_commit=base_sha,
+                verification_commit=ver_sha,
+                verification_paths=["tests/test_pkglib.py"],
+                problem_statement="add_one(4) returns 4 instead of 5",
+                test_command=[sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_pkglib.py"],
+                target_files=["src/pkglib/__init__.py"],
+            )
+
+            seen_prompts: list[str] = []
+
+            def _bad_resp(req: ModelRequest) -> str:
+                seen_prompts.append(req.user_prompt)
+                return "no edits"
+
+            bad_reg = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], _bad_resp),
+                StrategyTier.MEDIUM_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["medium_model"], _bad_resp),
+                StrategyTier.STRONG_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["strong_model"], _bad_resp),
+            })
+            bad_summary, bad_results = evaluate_oss_tasks([inst], bad_reg)
+            self.assertEqual(bad_summary.tasks_passed, 0)
+            self.assertFalse(bad_results[0].success)
+            self.assertTrue(seen_prompts)
+            self.assertNotIn("test_add_one", seen_prompts[0])
+
+            good_json = json.dumps({
+                "edits": [
+                    {
+                        "path": "src/pkglib/__init__.py",
+                        "new_content": "def add_one(x: int) -> int:\n    return x + 1\n",
+                    }
+                ]
+            })
+            good_reg = TieredModelRegistry({
+                StrategyTier.SMALL_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["small_model"], lambda _r: good_json),
+                StrategyTier.MEDIUM_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["medium_model"], lambda _r: good_json),
+                StrategyTier.STRONG_MODEL: ScriptedModelAdapter(DEFAULT_TIERS["strong_model"], lambda _r: good_json),
+            })
+            good_summary, good_results = evaluate_oss_tasks([inst], good_reg)
+            self.assertEqual(good_summary.tasks_passed, 1)
+            self.assertTrue(good_results[0].success)
 
 
 if __name__ == "__main__":

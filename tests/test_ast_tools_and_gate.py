@@ -73,6 +73,23 @@ class TestAstToolsAndStaticGate(unittest.TestCase):
             self.assertTrue(good.passed)
             self.assertTrue(any("eval" in w for w in good.warnings))
 
+            closure_ok = gate.check(
+                root,
+                [
+                    FileEdit(
+                        path="b.py",
+                        new_content=(
+                            "def outer(items):\n"
+                            "    def decorator(func):\n"
+                            "        return func\n"
+                            "    return decorator(sorted(items, key=lambda obj: obj))\n"
+                        ),
+                    )
+                ],
+            )
+            self.assertTrue(closure_ok.passed)
+            self.assertEqual(closure_ok.errors, [])
+
             with self.assertRaises(ValueError):
                 validate_rel_path(root, "../escape.py")
 
