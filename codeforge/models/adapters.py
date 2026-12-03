@@ -84,6 +84,7 @@ class OpenAICompatibleAdapter(ModelAdapter):
             or os.environ.get("CODEFORGE_API_KEY", "")
             or os.environ.get("OPENROUTER_API_KEY", "")
             or os.environ.get("OPENAI_API_KEY", "")
+            or os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
         )
 
         url = f"{base_url}/v1/chat/completions" if not base_url.endswith("/v1") else f"{base_url}/chat/completions"
