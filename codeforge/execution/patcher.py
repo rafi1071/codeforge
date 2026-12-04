@@ -11,7 +11,7 @@ from codeforge.core.state import FileEdit
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _FILE_BLOCK_RE = re.compile(
-    r"<<<FILE:\s*([^\n>]+?)\s*>>>\n(.*?)<<<END_FILE>>>",
+    r"<<<FILE:?\s*([^\n>]+?)\s*>>>\r?\n(.*?)\r?\n?<<<END_FILE>>>",
     re.DOTALL,
 )
 _SEARCH_REPLACE_RE = re.compile(
@@ -165,7 +165,7 @@ def parse_model_edits(
             )
         return file_buffers[rel_norm]
 
-    # 1. Try surgical <<<PATCH>>> search/replace blocks first (lowest output token cost)
+    # 1. Try surgical <<<PATCH>>> search/replace blocks and/or <<<FILE>>> blocks
     sr_matches = _SEARCH_REPLACE_RE.findall(raw_text)
     if sr_matches:
         for rel, search_txt, replace_txt in sr_matches:
@@ -174,7 +174,16 @@ def parse_model_edits(
             file_buffers[rel_norm] = _apply_search_replace_resilient(
                 current, search_txt, replace_txt, rel_norm
             )
-        return [FileEdit(path=p, new_content=c, rationale="surgical_patch") for p, c in file_buffers.items()]
+
+    file_matches = _FILE_BLOCK_RE.findall(raw_text)
+    if file_matches:
+        for rel, content in file_matches:
+            rel_norm = rel.strip().replace("\\", "/")
+            validate_rel_path(workspace_root, rel_norm)
+            file_buffers[rel_norm] = content
+
+    if file_buffers:
+        return [FileEdit(path=p, new_content=c, rationale="patch_or_file") for p, c in file_buffers.items()]
 
     # 2. Try JSON payload (either raw or fenced; supports both `new_content` and `search`/`replace`)
     json_str = raw_text.strip()
@@ -212,11 +221,7 @@ def parse_model_edits(
         except json.JSONDecodeError:
             pass
 
-    # 3. Try full-file blocks
-    for rel, content in _FILE_BLOCK_RE.findall(raw_text):
-        rel_norm = rel.strip().replace("\\", "/")
-        validate_rel_path(workspace_root, rel_norm)
-        edits.append(FileEdit(path=rel_norm, new_content=content))
+    # 3. Try full-file blocks (already handled in step 1, kept for compatibility)
     if edits:
         return edits
 

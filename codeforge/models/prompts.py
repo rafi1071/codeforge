@@ -10,12 +10,17 @@ from codeforge.repository.retriever import RetrievalResult
 
 SYSTEM_PROMPT = (
     "You are CODEFORGE, a precise software engineering synthesizer.\n"
-    "Output ONLY surgical search/replace patches using this exact format:\n"
-    "<<<PATCH: relative/path.py>>>\n"
+    "Output changes using EITHER:\n"
+    "1) Surgical search/replace patches (for editing existing files):\n"
+    "<<<PATCH: relative/path>>>\n"
     "<<<SEARCH>>>\n<exact existing lines>\n<<<REPLACE>>>\n<fixed lines>\n<<<END_PATCH>>>\n"
-    "Always specify the exact relative/path.py in <<<PATCH: ...>>>. "
-    "You may emit multiple <<<PATCH: ...>>> blocks for multiple hunks/files.\n"
-    "Modify production source files (not test files) to fix the bug, keep changes minimal, preserve existing public interfaces, and ensure valid Python syntax."
+    "2) Full-file blocks (for creating new files such as HTML/CSS/JS/Python or full rewrites):\n"
+    "<<<FILE: relative/path>>>\n"
+    "<complete file contents>\n"
+    "<<<END_FILE>>>\n"
+    "Always specify the exact relative/path in <<<PATCH: ...>>> or <<<FILE: ...>>>. "
+    "You may emit multiple blocks across multiple files.\n"
+    "Keep changes clean, complete, and syntactically valid."
 )
 
 STRATEGY_DIRECTIVES = {
@@ -24,6 +29,24 @@ STRATEGY_DIRECTIVES = {
     "expand_context_first": "Inspect cross-module interfaces; if a needed dependency file is omitted, emit <<<NEED_CONTEXT: relative/path.py>>>.",
     "broad_rewrite": "Refactor the full target block/module cleanly when isolated tweaks leave invariants broken.",
 }
+
+
+_WEB_DESIGN_SPEC = (
+    "WEB DESIGN QUALITY SPEC:\n"
+    "- Define a cohesive CSS custom property palette in :root (dark default: #0b0f17 bg, #131a26 surface, #1c2536 surface-2, #f1f5f9 text, #94a3b8 muted, #3b82f6/#22d3ee accent) "
+    "and override all of those same variables cleanly in body.light-theme / [data-theme='light'].\n"
+    "- Include *, *::before, *::after { box-sizing: border-box; } and img, svg, canvas { max-width: 100%; height: auto; } (zero horizontal overflow).\n"
+    "- Explicitly set BOTH `color` and `background` on EVERY button, .btn, .chip, and .filter-btn (>=4.5:1 WCAG contrast in both dark and light modes; never leave unstyled white buttons or dark text on dark buttons).\n"
+    "- Use clean responsive CSS Grid/Flexbox, subtle 1px borders, distinct inline <svg> icons, and real interactive JS state."
+)
+
+
+def _is_web_task(parsed: ParsedTask, retrieval: RetrievalResult) -> bool:
+    desc = parsed.spec.description.lower()
+    if any(k in desc for k in ("website", "web app", "html", "css", "landing page", "dashboard")):
+        return True
+    all_paths = list(parsed.spec.target_files) + [sl.path for sl in retrieval.slices]
+    return any(p.endswith((".html", ".htm", ".css")) for p in all_paths)
 
 
 def build_initial_prompt(
@@ -53,6 +76,8 @@ def build_initial_prompt(
         parts.append(f"VERIFIED PRIOR STRATEGIES:\n{hints}")
     if repo_map:
         parts.append(repo_map)
+    if _is_web_task(parsed, retrieval):
+        parts.append(_WEB_DESIGN_SPEC)
 
     parts.append(
         f"RETRIEVED CONTEXT ({retrieval.strategy}, {retrieval.total_tokens} est tokens):\n"

@@ -19,7 +19,7 @@ from codeforge.repository.retriever import estimate_tokens
 
 _T = TypeVar("_T")
 _TRANSIENT_MARKERS = ("429", "503", "resource_exhausted", "unavailable", "rate limit", "too many requests", "timed out")
-_RETRY_DELAY_RE = re.compile(r"retryDelay['\":\s]+([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE)
+_RETRY_DELAY_RE = re.compile(r"(?:retryDelay['\":\s]+|try again in\s+)([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE)
 
 
 def _retry_transient(fn: Callable[[], _T], delays: tuple[float, ...] = (4.0, 10.0, 20.0)) -> _T:
@@ -94,7 +94,7 @@ class OpenAICompatibleAdapter(ModelAdapter):
                 {"role": "system", "content": request.system_prompt},
                 {"role": "user", "content": request.user_prompt},
             ],
-            "max_tokens": max(request.max_tokens, 4096),
+            "max_tokens": max(request.max_tokens, 6144),
             "temperature": request.temperature,
         }
         headers = {"Content-Type": "application/json", "User-Agent": "codeforge/0.1"}

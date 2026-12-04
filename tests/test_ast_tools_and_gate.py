@@ -124,6 +124,50 @@ class TestAstToolsAndStaticGate(unittest.TestCase):
             self.assertEqual(len(edits_eq), 1)
             self.assertIn("return a + b", edits_eq[0].new_content)
 
+            multi_web = (
+                "<<<FILE: index.html>>>\n<!doctype html><html><body>Hi</body></html>\n<<<END_FILE>>>\n"
+                "<<<FILE: styles.css>>>\nbody { margin: 0; }\n<<<END_FILE>>>"
+            )
+            edits_web = parse_model_edits(multi_web, root)
+            self.assertEqual([e.path for e in edits_web], ["index.html", "styles.css"])
+
+    def test_static_gate_web_contrast_and_responsiveness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gate = StaticPruningGate()
+
+            bad_web = gate.check(
+                root,
+                [
+                    FileEdit(path="index.html", new_content="<html><body><button class='filter-btn'>Pending</button></body></html>"),
+                    FileEdit(path="styles.css", new_content=".filter-btn { background: #181818; color: var(--missing); }"),
+                    FileEdit(path="app.js", new_content="function run() { return 1; "),
+                ],
+            )
+            self.assertFalse(bad_web.passed)
+            joined = " | ".join(bad_web.errors)
+            self.assertIn("--missing", joined)
+            self.assertIn("box-sizing", joined)
+            self.assertIn("dark background", joined)
+            self.assertIn("Unbalanced", joined)
+
+            good_web = gate.check(
+                root,
+                [
+                    FileEdit(path="index.html", new_content="<html><body><button class='filter-btn'>Pending</button></body></html>"),
+                    FileEdit(
+                        path="styles.css",
+                        new_content=(
+                            ":root { --bg: #0b0f17; --text: #f1f5f9; --surface: #1c2536; }\n"
+                            "* { box-sizing: border-box; }\n"
+                            ".filter-btn { background: var(--surface); color: var(--text); }\n"
+                        ),
+                    ),
+                    FileEdit(path="app.js", new_content="function run() { return '{ok}'; }"),
+                ],
+            )
+            self.assertTrue(good_web.passed, good_web.errors)
+
 
 if __name__ == "__main__":
     unittest.main()

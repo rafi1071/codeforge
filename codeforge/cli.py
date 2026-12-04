@@ -194,6 +194,7 @@ def _cmd_solve(args: argparse.Namespace) -> int:
     root = Path(args.path).resolve()
     cfg = CodeforgeConfig(workspace_root=root)
     adapters = {}
+    single_adapter = None
     if args.provider == "ollama":
         t_cfg = ModelTierConfig(
             name="small_model",
@@ -203,7 +204,7 @@ def _cmd_solve(args: argparse.Namespace) -> int:
             output_cost_per_1m=0.0,
             base_url=args.base_url or "http://127.0.0.1:11434",
         )
-        adapters[StrategyTier.SMALL_MODEL] = OllamaAdapter(t_cfg)
+        single_adapter = OllamaAdapter(t_cfg)
     elif args.provider == "openai_compat":
         t_cfg = ModelTierConfig(
             name="small_model",
@@ -213,7 +214,7 @@ def _cmd_solve(args: argparse.Namespace) -> int:
             output_cost_per_1m=DEFAULT_TIERS["small_model"].output_cost_per_1m,
             base_url=args.base_url,
         )
-        adapters[StrategyTier.SMALL_MODEL] = OpenAICompatibleAdapter(t_cfg)
+        single_adapter = OpenAICompatibleAdapter(t_cfg)
     elif args.provider == "transformers":
         t_cfg = ModelTierConfig(
             name="small_model",
@@ -222,7 +223,7 @@ def _cmd_solve(args: argparse.Namespace) -> int:
             input_cost_per_1m=0.0,
             output_cost_per_1m=0.0,
         )
-        adapters[StrategyTier.SMALL_MODEL] = TransformersGPUAdapter(t_cfg)
+        single_adapter = TransformersGPUAdapter(t_cfg)
     elif args.provider == "gemini":
         t_cfg = ModelTierConfig(
             name="small_model",
@@ -232,7 +233,14 @@ def _cmd_solve(args: argparse.Namespace) -> int:
             output_cost_per_1m=0.0,
             api_key_env="GEMINI_API_KEY",
         )
-        adapters[StrategyTier.SMALL_MODEL] = GeminiAPIAdapter(t_cfg)
+        single_adapter = GeminiAPIAdapter(t_cfg)
+
+    if single_adapter is not None:
+        adapters = {
+            StrategyTier.SMALL_MODEL: single_adapter,
+            StrategyTier.MEDIUM_MODEL: single_adapter,
+            StrategyTier.STRONG_MODEL: single_adapter,
+        }
 
     orch = Orchestrator(cfg, registry=TieredModelRegistry(adapters))
     try:

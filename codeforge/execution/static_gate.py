@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import re
 import shutil
 import subprocess
 import time
@@ -14,6 +15,25 @@ from codeforge.execution.patcher import validate_rel_path
 
 _BUILTIN_NAMES = frozenset(dir(builtins)) | {"__name__", "__file__", "__doc__", "__package__", "__spec__"}
 _DANGEROUS_CALLS = frozenset({"eval", "exec"})
+_HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+_CSS_VAR_DEF_RE = re.compile(r"(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);")
+_CSS_VAR_USE_RE = re.compile(r"var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,[^)]+)?\)")
+_CSS_RULE_RE = re.compile(r"([^{}@]+)\{([^{}]+)\}")
+
+
+def _hex_luminance(hex_color: str) -> float:
+    h = hex_color.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    rgb = [int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast_ratio(hex1: str, hex2: str) -> float:
+    l1, l2 = _hex_luminance(hex1), _hex_luminance(hex2)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 class StaticPruningGate:
@@ -55,6 +75,11 @@ class StaticPruningGate:
             undef_errors, danger_warnings = self._analyze_ast(edit.path, tree)
             errors.extend(undef_errors)
             warnings.extend(danger_warnings)
+
+        if any(e.path.endswith((".html", ".htm", ".css", ".js")) for e in edits):
+            web_errors, web_warnings = self._check_web_edits(workspace_root, edits)
+            errors.extend(web_errors)
+            warnings.extend(web_warnings)
 
         if not errors and self.ruff_bin:
             ruff_issues = self._run_ruff(workspace_root, edits)
@@ -206,3 +231,78 @@ class StaticPruningGate:
         except Exception:
             pass
         return []
+
+    def _check_web_edits(self, workspace_root: Path, edits: list[FileEdit]) -> tuple[list[str], list[str]]:
+        """Deterministic UI/contrast/responsiveness gate for HTML, CSS, and JS edits."""
+        errors: list[str] = []
+        warnings: list[str] = []
+        edited_by_ext: dict[str, list[FileEdit]] = {".html": [], ".css": [], ".js": []}
+        for e in edits:
+            if e.path.endswith((".html", ".htm")):
+                edited_by_ext[".html"].append(e)
+            elif e.path.endswith(".css"):
+                edited_by_ext[".css"].append(e)
+            elif e.path.endswith(".js"):
+                edited_by_ext[".js"].append(e)
+
+        html_text = "\n".join(e.new_content for e in edited_by_ext[".html"])
+        if not html_text and (workspace_root / "index.html").exists():
+            html_text = (workspace_root / "index.html").read_text(encoding="utf-8", errors="replace")
+
+        css_text = "\n".join(e.new_content for e in edited_by_ext[".css"])
+        if not css_text and (workspace_root / "styles.css").exists():
+            css_text = (workspace_root / "styles.css").read_text(encoding="utf-8", errors="replace")
+
+        if edited_by_ext[".css"] and css_text:
+            clean_css = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+            defined_vars = dict(_CSS_VAR_DEF_RE.findall(clean_css))
+            for used_var in sorted(set(_CSS_VAR_USE_RE.findall(clean_css))):
+                if used_var not in defined_vars:
+                    errors.append(f"Undefined CSS variable {used_var} in styles.css.")
+
+            if "box-sizing" not in clean_css:
+                errors.append("Missing 'box-sizing: border-box' rule in CSS (prevents layout overflow).")
+            if ("<canvas" in html_text or "<svg" in html_text) and "max-width" not in clean_css:
+                errors.append("Missing 'max-width: 100%' responsive rule for canvas/svg elements.")
+            if "<button" in html_text and not re.search(r"(?:^|[\s,}])(?:button|\.btn|\.filter-btn|\.chip)\b", clean_css):
+                errors.append("HTML contains <button> elements without explicit button CSS styling.")
+
+            def _resolve_hex(raw_val: str) -> str | None:
+                val = raw_val.strip()
+                m_var = _CSS_VAR_USE_RE.search(val)
+                if m_var and m_var.group(1) in defined_vars:
+                    val = defined_vars[m_var.group(1)]
+                m_hex = _HEX_COLOR_RE.search(val)
+                return m_hex.group(0) if m_hex else None
+
+            for raw_sel, body in _CSS_RULE_RE.findall(clean_css):
+                sel = " ".join(raw_sel.split())
+                if sel.startswith((":root", "html", "body", ".light-theme", ".dark-theme", "[data-theme")):
+                    continue
+                props = {
+                    k.strip().lower(): v.strip()
+                    for k, v in re.findall(r"([a-zA-Z-]+)\s*:\s*([^;]+);", body)
+                }
+                fg_hex = _resolve_hex(props.get("color", ""))
+                bg_raw = props.get("background-color") or props.get("background", "")
+                bg_hex = _resolve_hex(bg_raw) if "gradient" not in bg_raw.lower() else None
+                if fg_hex and bg_hex:
+                    ratio = _contrast_ratio(fg_hex, bg_hex)
+                    if ratio < 3.5:
+                        errors.append(
+                            f"Low contrast ({ratio:.1f}:1) in CSS rule '{sel}' ({fg_hex} on {bg_hex}); use >=4.5:1."
+                        )
+                elif bg_hex and not fg_hex and any(tok in sel.lower() for tok in ("button", ".btn", ".chip", ".filter")):
+                    if _hex_luminance(bg_hex) < 0.25:
+                        errors.append(
+                            f"CSS rule '{sel}' sets dark background ({bg_hex}) without light 'color' (causes unreadable dark-on-dark button text)."
+                        )
+
+        for js_edit in edited_by_ext[".js"]:
+            stripped = re.sub(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`", "", js_edit.new_content, flags=re.DOTALL)
+            for open_ch, close_ch in (("{", "}"), ("(", ")"), ("[", "]")):
+                if stripped.count(open_ch) != stripped.count(close_ch):
+                    errors.append(f"Unbalanced '{open_ch}{close_ch}' brackets in {js_edit.path}.")
+                    break
+
+        return errors, warnings
